@@ -22,9 +22,10 @@ def rev(card, hours, rating, **kw):
 
 
 # ---------------------------------------------------------------------------
-# 1. Расписание приложения не изменилось (эталон снят до выноса функций из calculate_intervals)
+# 1. Расписание приложения не меняется незаметно. Эталон пересняли после исправления формул Review
+#    (прирост с «−1», Hard/Easy только на прирост, S и D до ответа, min после провала, защита от S = 0).
 # ---------------------------------------------------------------------------
-GOLDEN_SCHEDULER_SHA256 = "3f89fd0dafcb5b5c6b23563e5c895713e33c2196edc3f64fc9a9341128ab5079"
+GOLDEN_SCHEDULER_SHA256 = "675c3fa40c625b60b5dfcd0dc3fa94457b2ea68b5d876d9bd5f2c6d41c88d6fd"
 
 
 def _scheduler_grid_hash():
@@ -43,7 +44,7 @@ def _scheduler_grid_hash():
             try:
                 S, D, state, nxt, e = fsrs_core.calculate_intervals(card, r, now, response_time=rt,
                                                                     target_retention=tr, retention_factor=f)
-            except Exception as ex:  # S=0 в Review — давняя особенность ядра, фиксируем и её
+            except Exception as ex:  # исключений быть не должно; если появятся — эталон их зафиксирует
                 h.update(f"{i}|ERR|{type(ex).__name__}\n".encode())
                 n += 1
                 continue
@@ -64,8 +65,8 @@ def test_scheduler_golden_grid_unchanged():
     ((0, 1, 0.0, 1.0, None, 0, 0.8, 0.75), (0.4, 4.56, 1, "2026-03-01T12:05:00")),
     ((0, 4, 15.7, 1.0, 12.0, 1200, 0.9, 1.25), (5.8, 1.74, 2, "2026-03-10T12:00:00")),
     ((1, 4, 2.4, 5.5, 0.003, 20000, 0.8, 1.0), (5.8, 4.94, 2, "2026-03-14T12:00:00")),
-    ((2, 2, 2.4, 1.0, None, 20000, 0.97, 1.25), (24.700324164038463, 1.8907, 2, "2026-03-10T12:00:00")),
-    ((2, 4, 0.4, 9.7, None, 0, 0.97, 0.75), (12.625261194742318, 8.8009, 2, "2026-03-04T12:00:00")),
+    ((2, 2, 2.4, 1.0, None, 20000, 0.97, 1.25), (2.4, 1.8907, 2, "2026-03-02T12:00:00")),   # повтор сразу: S не растёт
+    ((2, 4, 0.4, 9.7, None, 0, 0.97, 0.75), (0.4, 8.8009, 2, "2026-03-02T12:00:00")),
     ((3, 4, 0.0, 9.7, 12.0, 5000, 0.8, 1.25), (5.8, 8.84, 2, "2026-03-17T12:00:00")),
 ])
 def test_scheduler_golden_samples(case, expected):
@@ -85,6 +86,42 @@ def test_scheduler_golden_samples(case, expected):
     assert S == pytest.approx(expected[0], abs=1e-9)
     assert D == pytest.approx(expected[1], abs=1e-9)
     assert (state, nxt.isoformat()) == expected[2:]
+
+
+def _review(s, d, rating, elapsed_days):
+    now = datetime(2026, 3, 1, 12, 0, 0)
+    card = SimpleNamespace(state=2, stability=s, difficulty=d, last_review=now - timedelta(days=elapsed_days))
+    return fsrs_core.calculate_intervals(card, rating, now)
+
+
+@pytest.mark.parametrize("s, d, elapsed", [(10.0, 5.0, 10.0), (2.4, 1.0, 3.0), (40.0, 8.5, 25.0), (0.4, 9.7, 1.0)])
+@pytest.mark.parametrize("rating", [1, 2, 3, 4])
+def test_review_stability_matches_reference_formulas(s, d, elapsed, rating):
+    """Рост и падение стабильности в Review — те же формулы, что у эталонного FSRS-4.5 с весами приложения."""
+    from app.services.fsrs_reference import FSRS
+    ref = FSRS("fsrs4.5", params=fsrs_core.W)
+    r = fsrs_core.predict_retrievability(s, elapsed)
+    expected = ref._forget_s(s, d, r) if rating == 1 else ref._recall_s(s, d, r, rating)
+    S, *_ = _review(s, d, rating, elapsed)
+    assert S == pytest.approx(max(0.1, expected), rel=1e-12)
+
+
+def test_review_stability_sanity():
+    s_good_now, *_ = _review(10.0, 5.0, 3, 0.0)
+    assert s_good_now == pytest.approx(10.0)                       # повтор сразу же не растит S
+    s_hard, *_ = _review(10.0, 5.0, 2, 10.0)
+    s_good, *_ = _review(10.0, 5.0, 3, 10.0)
+    s_easy, *_ = _review(10.0, 5.0, 4, 10.0)
+    s_again, *_ = _review(10.0, 5.0, 1, 10.0)
+    assert s_again <= 10.0 < s_hard < s_good < s_easy              # «Трудно» после верного ответа S не уменьшает
+    assert s_good == pytest.approx(29.0, abs=0.1)                  # вовремя: ≈ ×2.9, а не ×22 как до исправления
+
+
+@pytest.mark.parametrize("s, d", [(0.0, 5.0), (None, None), (-1.0, 0.0)])
+@pytest.mark.parametrize("rating", [1, 2, 3, 4])
+def test_review_with_broken_state_does_not_crash(s, d, rating):
+    S, D, state, nxt, _ = _review(s, d, rating, 3.0)
+    assert S > 0 and 1.0 <= D <= 10.0 and state in (2, 3)
 
 
 def test_adaptive_factor_golden():
