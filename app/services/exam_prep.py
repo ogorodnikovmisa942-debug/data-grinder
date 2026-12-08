@@ -25,6 +25,7 @@ from app.database.models import (
 )
 from app.services.open_answer import points_from_bullets, derive_key_points
 from app.services.marks import MARKS, MARK_FLASH, MARK_STAR, ticket_marks, set_mark
+from app.services.blur_markup import strip_blur_markup
 
 TICKET_ANSWER_TYPE = "exam_ticket"
 MARK_SIGNS = {MARK_FLASH: "изменилось", MARK_STAR: "важно"}
@@ -760,7 +761,7 @@ async def ticket_detail(db, user_id: str, ticket_id: int) -> dict:
         "id": ticket.id, "n": ticket.order_idx, "question": ticket.question, "status": ticket.status,
         "nodes": [names[i] for i in (ticket.node_ids or []) if i in names],
         "node_ids": list(ticket.node_ids or []),
-        "points": points, "reference": card.translation if card else (ticket.user_answer or None),
+        "points": points, "reference": strip_blur_markup(card.translation) if card else (ticket.user_answer or None),
         "changes": [by_id[c] for c in (ticket.changes or []) if c in by_id], "flash": ticket_flash(ticket),
         "marks": ticket_marks(ticket), "card_id": ticket.card_id,
         "answered": bool(card and card.state != 0),
@@ -827,14 +828,14 @@ async def simulator_check(db, user_id: str, ticket_id: int, answer: str) -> dict
     card = (await db.execute(select(Card).where(Card.id == ticket.card_id, Card.user_id == user_id))).scalar_one_or_none() if ticket.card_id else None
     if not card:
         raise LookupError("У билета нет эталона")
-    res = grade_answer(answer, card.key_points, card.translation)
+    res = grade_answer(answer, card.key_points, strip_blur_markup(card.translation))
     pts = res["points"]
     return {
         "percent": res["percent"], "matched": res["matched"], "total": res["total"], "graded": res["graded"],
         "hit": [p["text"] for p in pts if p["matched"]],
         "partial": [p["text"] for p in pts if p["partial"] and not p["matched"]],
         "missed": [p["text"] for p in pts if not p["matched"] and not p["partial"]],
-        "reference": card.translation,
+        "reference": strip_blur_markup(card.translation),
     }
 
 
@@ -850,7 +851,7 @@ async def ai_check_ticket(db, user_id: str, ticket_id: int, answer: str) -> dict
     card = (await db.execute(select(Card).where(Card.id == ticket.card_id, Card.user_id == user_id))).scalar_one_or_none() if ticket.card_id else None
     if not card:
         raise LookupError("У билета нет эталона")
-    points = [p["text"] for p in (normalize_key_points(card.key_points) or derive_key_points(card.translation or ""))]
+    points = [p["text"] for p in (normalize_key_points(card.key_points) or derive_key_points(strip_blur_markup(card.translation) or ""))]
     if not points:
         raise LookupError("У билета нет тезисов эталона")
     if not (answer or "").strip():
@@ -863,7 +864,7 @@ async def ai_check_ticket(db, user_id: str, ticket_id: int, answer: str) -> dict
         if calls:
             from app.services.generation_worker import _record_path_calls
             await _record_path_calls(f"{AI_CHECK_PREFIX}{ticket_id}", user_id, calls)
-    return {**result, "reference": card.translation, "checks_left": left}
+    return {**result, "reference": strip_blur_markup(card.translation), "checks_left": left}
 
 
 # ---------------------------------------------------------------------------

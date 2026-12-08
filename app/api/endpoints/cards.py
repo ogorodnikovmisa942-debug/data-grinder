@@ -20,6 +20,7 @@ from app.services.card_db_sync import check_experiment_lock
 from app.services.knowledge_path import wipe_subject
 from app.core.auth import get_current_user_id
 from app.core.config import settings
+from app.services.blur_markup import strip_blur_markup
 
 router = APIRouter()
 
@@ -158,7 +159,7 @@ async def export_cards_json(
             {
                 "text": c.text,
                 "secondary_text": c.secondary_text or "",
-                "translation": c.translation,
+                "translation": strip_blur_markup(c.translation),
                 "example": c.example or "",
                 "mnemonic": c.mnemonic,
                 "organ_slug": c.organ_slug,
@@ -219,7 +220,7 @@ async def share_cards_deck(
             {
                 "text": c.text,
                 "secondary_text": c.secondary_text or "",
-                "translation": c.translation,
+                "translation": strip_blur_markup(c.translation),
                 "example": c.example or "",
                 "mnemonic": c.mnemonic,
                 "content_type": getattr(c, "content_type", "text")

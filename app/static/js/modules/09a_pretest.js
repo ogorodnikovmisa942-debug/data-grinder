@@ -367,5 +367,12 @@ function renderPretestFeedback() {
 function startLessonPretest(item) {
     lessonState.pt = { item, step: 'guess', guess: '', choice: null, confidence: null, order: [], correct: null, startedAt: Date.now() };
     lessonState.answered = false;
+    // Вопрос ссылается на варианты («что из этого…»): без них свободная догадка бессмысленна — сразу варианты и уверенность.
+    // Флаг needs_options ставит сервер (pretest_quality.needs_options)
+    if (item && item.needs_options) {
+        lessonState.pt.step = 'answer';
+        renderPretestAnswer();
+        return;
+    }
     renderPretestGuess();
 }

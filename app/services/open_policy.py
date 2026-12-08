@@ -17,6 +17,7 @@ import hashlib
 from typing import Any, Iterable
 
 from app.services.open_answer import significant_stems
+from app.services.blur_markup import strip_blur_markup
 
 OPEN_MODES = ("auto", "exam", "off")
 DEFAULT_MODE = "auto"
@@ -61,7 +62,7 @@ def is_open_eligible(card: Any) -> bool:
         return False
     if (getattr(card, "stability", 0.0) or 0.0) < MIN_STABILITY_DAYS:
         return False
-    ref = (getattr(card, "translation", "") or "").strip()
+    ref = strip_blur_markup(getattr(card, "translation", "") or "").strip()
     if not ref or len(ref) > MAX_REFERENCE_CHARS:
         return False
     return bool(significant_stems(ref))

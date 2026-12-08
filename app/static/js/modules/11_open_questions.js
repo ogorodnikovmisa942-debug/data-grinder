@@ -208,7 +208,7 @@ function renderOpenAsk(panel, card) {
             result = await res.json();
         } catch (e) {
             // Нет связи: эталон уже в карточке, поэтому не блокируем занятие — разбор вручную, оценка своя
-            result = { graded: false, offline: true, reference: card.translation || '', points: [], suggested_rating: 1 };
+            result = { graded: false, offline: true, reference: window.stripBlurMarkup(card.translation || ''), points: [], suggested_rating: 1 };
         }
         renderOpenResult(panel, card, textarea.value, result, skip);
     };

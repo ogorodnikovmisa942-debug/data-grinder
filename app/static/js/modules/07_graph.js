@@ -1153,7 +1153,7 @@ window.highlightSessionInGraph = function(cards) {
             node = cleanData.nodes.find(n => String(n.id) === String(card.organ_slug));
         }
         if (!node && card.translation) {
-            const tLower = card.translation.toLowerCase().trim();
+            const tLower = window.stripBlurMarkup(card.translation).toLowerCase().trim();
             node = cleanData.nodes.find(n => n.name && n.name.toLowerCase().trim() === tLower);
             if (!node) {
                 node = cleanData.nodes.find(n => n.name && (tLower.includes(n.name.toLowerCase()) || n.name.toLowerCase().includes(tLower)));

@@ -1042,6 +1042,129 @@ window.toggleBlurToken = function(btn) {
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
 };
 
+// ---------- Размытие ключевых слов определения ----------
+// Разметка в ответе карточки: [[слово]] или **слово**. Без разметки слова выбираются автоматически и одинаково каждый раз.
+window.BLUR_MARK_RE = /\[\[(.+?)\]\]|\*\*(.+?)\*\*/gs;
+
+window.stripBlurMarkup = function(text) {
+    return String(text == null ? '' : text).replace(window.BLUR_MARK_RE, (m, a, b) => (a != null ? a : b));
+};
+
+window.BLUR_STOP_WORDS = new Set(`
+и в во не что он на я с со как а то все она так его но да ты к у же вы за бы по только ее мне было вот от меня еще нет о из ему
+теперь когда даже ну вдруг ли если уже или ни быть был него до вас нибудь опять уж вам ведь там потом себя ничего ей может они тут
+где есть надо ней для мы тебя их чем была сам чтоб без будто чего раз тоже себе под будет ж тогда кто этот того потому этого какой совсем
+ним здесь этом один почти мой тем чтобы нее сейчас были куда зачем всех никогда можно при наконец два об другой хоть после над больше
+тот через эти нас про всего них какая много разве три эту моя впрочем свою этой перед иногда чуть том нельзя такой им более
+всегда конечно всю между это этих этим этими которые который которая которое которых которого которому которой которым которыми котором
+являются является являться осуществляется осуществляются осуществляет осуществляют также либо лишь именно иной иные иных
+других другие своих свои своей свой своего своим могут должен должны должна должно будут любой любые каждый каждая
+каждое вся весь такие таких такое такая такого таким ими
+`.split(/\s+/).filter(Boolean));
+
+window.isDefinitionBlurEnabled = function() {
+    try { return localStorage.getItem('dg_def_blur') !== 'off'; } catch (_) { return true; }
+};
+
+window.BLUR_WORD_SRC = '[\\p{L}\\p{N}]+(?:[-\\u2011][\\p{L}\\p{N}]+)*';
+
+// Основа слова для грубого сравнения (первые 5 букв): «судоустройство» ~ «судоустройства»
+window.blurStem = function(w) {
+    return String(w || '').toLowerCase().replace(/ё/g, 'е').slice(0, 5);
+};
+
+// Диапазоны [start, end) в строке без разметки, которые надо размыть (детерминированно).
+window.pickBlurRanges = function(plain, question, count) {
+    const words = [];
+    const re = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let m;
+    while ((m = re.exec(plain)) !== null) words.push({ w: m[0], s: m.index, e: m.index + m[0].length });
+    const n = words.length;
+    if (n < 2) return [];
+    const k = Math.min(count != null ? count : Math.max(1, Math.min(3, Math.round(n / 12))), 3, n - 1);
+    if (k <= 0) return [];
+    const qStems = new Set();
+    const qRe = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let qm;
+    const qText = String(question || '');
+    while ((qm = qRe.exec(qText)) !== null) qStems.add(window.blurStem(qm[0]));
+    const freq = {};
+    words.forEach(x => { const st = window.blurStem(x.w); freq[st] = (freq[st] || 0) + 1; });
+    const cands = [];
+    words.forEach((x, i) => {
+        const low = x.w.toLowerCase().replace(/ё/g, 'е');
+        const hasDigit = /\p{N}/u.test(x.w);
+        if (window.BLUR_STOP_WORDS.has(low)) return;
+        if (!hasDigit && x.w.length < 4) return;
+        const st = window.blurStem(x.w);
+        let score = 0;
+        if (hasDigit) score += 6;
+        score += qStems.has(st) ? -6 : 4;
+        score += x.w.length >= 10 ? 4 : x.w.length >= 7 ? 3 : x.w.length >= 5 ? 2 : 1;
+        if (freq[st] > 1) score -= 2;
+        cands.push({ i, x, score, st });
+    });
+    cands.sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    const picked = [];
+    const usedStem = new Set();
+    const take = (allowAdjacent) => {
+        for (const c of cands) {
+            if (picked.length >= k) break;
+            if (picked.includes(c) || usedStem.has(c.st)) continue;
+            if (!allowAdjacent && picked.some(p => Math.abs(p.i - c.i) === 1)) continue;
+            picked.push(c);
+            usedStem.add(c.st);
+        }
+    };
+    take(false);
+    take(true);
+    return picked.sort((a, b) => a.i - b.i).map(c => [c.x.s, c.x.e]);
+};
+
+window.countBlurWords = function(s) {
+    return (String(s || '').match(new RegExp(window.BLUR_WORD_SRC, 'gu')) || []).length;
+};
+
+// HTML определения: ключевые слова скрыты нажимаемыми метками. Возвращает { html, count }.
+window.renderDefinitionHTML = function(card, opts = {}) {
+    const c = card || {};
+    const raw = String(c.translation || '');
+    const masked = opts.masked !== false;
+    const plain = window.stripBlurMarkup(raw);
+    const plainOut = { html: escapeHTML(plain), count: 0 };
+    if (!window.isDefinitionBlurEnabled()) return plainOut;
+    const qText = typeof formatClozePlain === 'function' ? formatClozePlain(String(c.text || '')) : String(c.text || '');
+    const isCloze = c.content_type === 'cloze' || /\{\{c\d+::/.test(String(c.text || ''));
+    const domain = window.detectCardDomain ? window.detectCardDomain(c) : null;
+    if (isCloze || (domain && domain.key === 'language')) return plainOut;
+
+    let ranges = [];
+    const re = new RegExp(window.BLUR_MARK_RE.source, 'gs');
+    let m, shift = 0;
+    while ((m = re.exec(raw)) !== null) {
+        const inner = m[1] != null ? m[1] : m[2];
+        const start = m.index - shift;
+        ranges.push([start, start + inner.length]);
+        shift += m[0].length - inner.length;
+    }
+    if (ranges.length) {
+        const marked = ranges.reduce((sum, r) => sum + window.countBlurWords(plain.slice(r[0], r[1])), 0);
+        if (marked >= window.countBlurWords(plain)) ranges = [];   // размечено всё — это не ключевые слова
+    }
+    if (!ranges.length) ranges = window.pickBlurRanges(plain, qText);
+    if (!ranges.length) return plainOut;
+
+    const cls = `blur-token ${masked ? 'is-masked' : 'is-revealed'}`;
+    let html = '', pos = 0;
+    ranges.forEach(([s, e]) => {
+        html += escapeHTML(plain.slice(pos, s));
+        html += `<button type="button" data-no-swipe class="${cls}" onclick="event.stopPropagation(); window.toggleBlurToken(this);" aria-label="Показать слово"><span class="blur-token-txt">${escapeHTML(plain.slice(s, e))}</span></button>`;
+        pos = e;
+    });
+    html += escapeHTML(plain.slice(pos));
+    return { html, count: ranges.length };
+};
+
 window.toggleCardScaffold = function(containerOrId, triggerBtn) {
     const container = typeof containerOrId === 'string'
         ? document.getElementById(containerOrId)
@@ -1083,7 +1206,7 @@ window.toggleCardBlurScope = function(scopeOrId, triggerBtn) {
         t.classList.toggle('is-revealed', hasMasked);
     });
     if (triggerBtn) {
-        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть';
+        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть все';
         triggerBtn.classList.toggle('is-active', hasMasked);
     }
     if (typeof triggerHaptic === 'function') triggerHaptic('light');

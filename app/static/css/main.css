@@ -2145,3 +2145,7 @@ button.mark-pill--all.is-on { background: #1c1b1b; color: #ffffff; }
 #ready-decks-block #deck-upload-box { border-top-color: var(--dg-hair) !important; }
 button[onclick="openOpenQuestionsModal()"] { border-color: transparent !important; background-color: var(--dg-tint); }
 .exam-item.today .exam-item-q::before { background: rgba(16, 185, 129, 0.14); color: var(--dg-green-ink); }
+
+/* Размытые ключевые слова определения: строка с кнопкой «Открыть все» */
+.blur-def-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.blur-def-actions.hidden { display: none; }
