@@ -18,7 +18,7 @@ from app.services.graph_service import get_all_subject_aliases
 
 from app.database.models import (
     Card, Phrase, ReviewLog, PracticeItem, PracticeSessionLog, KnowledgeNode, KnowledgeEdge, NodeProgress,
-    GenerationJob, UserSetting, Source, ExamTicket, utc_now,
+    GenerationJob, UserSetting, Source, ExamTicket, PretestAttempt, utc_now,
 )
 from app.services.ai_gateway.coverage import stems
 from app.services.ai_gateway.source_profile import SUPPLEMENT_MIN_CARDS
@@ -80,6 +80,7 @@ async def wipe_subject(db, user_id: str, subject: str, only_generated: bool = Fa
     node_ids = select(KnowledgeNode.id).where(KnowledgeNode.user_id == user_id, KnowledgeNode.subject == subject)
     await db.execute(delete(ReviewLog).where(ReviewLog.card_id.in_(card_ids)))
     await db.execute(delete(NodeProgress).where(NodeProgress.node_id.in_(node_ids)))
+    await db.execute(delete(PretestAttempt).where(PretestAttempt.node_id.in_(node_ids)))
     await db.execute(delete(PracticeItem).where(PracticeItem.user_id == user_id, PracticeItem.subject == subject))
     await db.execute(delete(Card).where(*card_filter))
     if only_generated:
@@ -165,6 +166,7 @@ async def delete_source(db, user_id: str, subject: str, source_id: int) -> dict 
 
     await db.execute(delete(ReviewLog).where(ReviewLog.card_id.in_(card_ids)))
     await db.execute(delete(NodeProgress).where(NodeProgress.node_id.in_(node_ids)))
+    await db.execute(delete(PretestAttempt).where(PretestAttempt.node_id.in_(node_ids)))
     await db.execute(delete(PracticeItem).where(PracticeItem.user_id == user_id, PracticeItem.node_id.in_(node_ids)))
     await db.execute(delete(Card).where(Card.user_id == user_id, or_(Card.source_id == source_id, Card.node_id.in_(node_ids))))
     has_cards = select(Card.phrase_id).where(Card.user_id == user_id, Card.phrase_id.isnot(None))
@@ -305,6 +307,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                     order_idx=n["order"] + order_offset, summary=n["summary"], source_hint=n["src"], lesson=pack["lesson"],
                     lesson_status="ready", kind="core", source_id=source.id, created_at=now,
                     facts=merge_facts(None, facts_by_key.get(n["key"]), source.id) or None,
+                    pretest=pack.get("pretest"),
                 )
                 db.add(row)
                 supplement_rows[n["key"]] = row
@@ -329,6 +332,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
             facts=merge_facts(None, facts_by_key.get(n["key"]), source.id) or None,
             kind=n.get("kind") or "core",
             source_id=source.id,
+            pretest=(packs.get(n["key"]) or {}).get("pretest"),
             created_at=now,
         )
         db.add(row)
@@ -541,6 +545,8 @@ async def complete_lesson(db, user_id: str, node_id: int, checkpoint_score: int)
         return progress
     if first_completion:
         await _apply_checkpoint_to_cards(db, user_id, node_id, checkpoint_score)
+        from app.services.pretest import apply_hypercorrection_flags
+        await apply_hypercorrection_flags(db, user_id, node_id)
     progress.checkpoint_score = max(progress.checkpoint_score or 0, checkpoint_score)
     progress.lesson_done_at = progress.lesson_done_at or utc_now()
     return progress

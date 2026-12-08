@@ -1,0 +1,68 @@
+/* ===== Предтест темы (09a_pretest.js): догадка → варианты и уверенность → реакция ===== */
+.pt-question {
+    font-size: 15px; font-weight: 600; line-height: 1.45; margin: 0 0 2px;
+    user-select: text; -webkit-user-select: text;
+}
+.pt-guess { display: flex; flex-direction: column; gap: 6px; }
+.pt-label {
+    font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.06em; color: #737373;
+}
+.pt-input {
+    width: 100%; padding: 12px 14px; border-radius: 12px; font-size: 15px;
+    border: 1px solid #e5e5e5; background: #ffffff; color: inherit; outline: none;
+    user-select: text; -webkit-user-select: text;
+}
+.pt-input:focus { border-color: var(--dg-violet, #4f46e5); }
+.dark .pt-input { border-color: #404040; background: #171717; }
+.pt-answer { display: flex; flex-direction: column; gap: 8px; }
+
+/* Уверенность: два равных переключателя */
+.pt-confidence { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.pt-conf-btn {
+    padding: 9px 10px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+    border: 1px solid #e5e5e5; background: transparent; color: #525252;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.dark .pt-conf-btn { border-color: #404040; color: #d4d4d4; }
+.pt-conf-btn.is-active {
+    border-color: var(--dg-violet, #4f46e5); color: var(--dg-violet, #4f46e5); background: var(--dg-violet-soft, rgba(99, 102, 241, 0.07));
+}
+.pt-conf-btn:disabled { cursor: default; opacity: 0.7; }
+
+/* Оценка числа */
+.pt-number { display: flex; flex-direction: column; gap: 8px; }
+.pt-number-row { display: flex; align-items: center; gap: 8px; }
+.pt-number-input { max-width: 9rem; font-family: 'JetBrains Mono', monospace; font-weight: 700; }
+.pt-unit { font-size: 13px; color: #737373; }
+.pt-range { width: 100%; accent-color: var(--dg-violet, #4f46e5); }
+.pt-range-ends { display: flex; justify-content: space-between; font-size: 11px; color: #a3a3a3; font-family: 'JetBrains Mono', monospace; }
+
+/* Порядок: номер появляется по нажатию */
+.pt-order-item { display: flex; align-items: center; gap: 10px; }
+.pt-order-num {
+    flex: 0 0 auto; width: 22px; height: 22px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center;
+    font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700; border: 1px dashed #d4d4d4; color: transparent;
+}
+.pt-order-item.is-placed .pt-order-num {
+    border-style: solid; border-color: var(--dg-violet, #4f46e5); color: var(--dg-violet, #4f46e5); background: var(--dg-violet-soft, rgba(99, 102, 241, 0.07));
+}
+.pt-order-correct {
+    margin: 4px 0 0; padding: 10px 12px 10px 30px; border-radius: 12px; font-size: 13px; line-height: 1.5; list-style: decimal;
+    border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.08);
+}
+
+/* Уверенная ошибка: отдельная, заметная реакция */
+.pt-surprise {
+    align-self: flex-start; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 700;
+    color: var(--dg-red, #b51822); background: var(--dg-red-soft, rgba(181, 24, 34, 0.07)); border: 1px solid var(--dg-red-line, rgba(181, 24, 34, 0.28));
+}
+.pt-surprise.pt-surprise-in { animation: ptSurpriseIn 0.36s cubic-bezier(.22, 1, .36, 1); }
+@keyframes ptSurpriseIn {
+    0% { transform: scale(0.85); opacity: 0; }
+    60% { transform: scale(1.06); opacity: 1; }
+    100% { transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .pt-surprise.pt-surprise-in { animation: none !important; }
+}

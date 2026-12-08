@@ -10,6 +10,7 @@ from collections import defaultdict
 from app.database.session import get_db
 from app.database.models import Card, ReviewLog, Phrase, UserSetting, UserSession, Category, Source, utc_now
 from app.services.fsrs_core import calculate_intervals, calculate_adaptive_retention_factor
+from app.services.pretest import adjust_first_review
 from app.core.auth import get_current_user_id
 from app.core.timeutil import user_day_start
 from app.services.open_policy import pick_open_ids, answer_kind
@@ -532,6 +533,8 @@ async def handle_answer(
         card.stability = stability
         card.difficulty = difficulty
         card.state = state
+        # Уверенная ошибка в предтесте темы: первый интервал в днях чуть короче (без флага ничего не меняется)
+        next_review = adjust_first_review(card, old_state, state, now, next_review)
         card.next_review = next_review
         card.last_review = now
         if payload.is_introduction or payload.is_fast_track:

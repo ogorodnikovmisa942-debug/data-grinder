@@ -95,6 +95,14 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE cards ADD COLUMN key_points JSON"))
         if "distractors" not in columns_cards:
             await db.execute(text("ALTER TABLE cards ADD COLUMN distractors JSON"))
+        if "hypercorrection" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN hypercorrection BOOLEAN"))
+
+        # Предтест темы: вопросы и кэш типичных ошибок новичков (alembic 20261208_pretest_attempts)
+        res_nodes = await db.execute(text("PRAGMA table_info(knowledge_nodes)"))
+        columns_nodes = [row[1] for row in res_nodes.fetchall()]
+        if columns_nodes and "pretest" not in columns_nodes:
+            await db.execute(text("ALTER TABLE knowledge_nodes ADD COLUMN pretest JSON"))
 
         res_practice = await db.execute(text("PRAGMA table_info(practice_items)"))
         columns_practice = [row[1] for row in res_practice.fetchall()]
