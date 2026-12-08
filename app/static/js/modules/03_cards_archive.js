@@ -145,6 +145,7 @@ function renderFilteredArchiveDOM() {
         if (currentDataFilter === 'all') return true; 
         if (currentDataFilter === 'new') return c.state === 0; 
         if (currentDataFilter === 'review') return c.state > 0; 
+        if (currentDataFilter === 'star' || currentDataFilter === 'flash') return (c.marks || []).includes(currentDataFilter);
         return true;
     });
     
@@ -178,6 +179,7 @@ function renderFilteredArchiveDOM() {
                     <div class="archive-row-a">${highlightMatches(window.stripBlurMarkup(c.translation), terms)}</div>
                     ${hitInExample ? `<div class="archive-hit-line">в примере: ${highlightMatches(c.example, terms)}</div>` : ''}
                 </div>
+                ${(c.marks || []).map(k => markPillHTML(k)).join('')}
                 <span class="archive-row-state">${labels[c.state] || 'новая'}</span>
             </div>
         `;
@@ -1107,6 +1109,9 @@ window.checkDeepLinkOrHash = async function() {
     let jobId = null;
     const hash = window.location.hash || '';
 
+    // Приглашение в учебную группу: start_param вида g_<код> (один раз за запуск)
+    if (typeof window.joinGroupFromStartParam === 'function') await window.joinGroupFromStartParam();
+
     // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
     // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);
@@ -1888,6 +1893,13 @@ window.openCardView = function(cardId) {
     }
     set('card-view-meta', bits.filter(Boolean).map(escapeHTML).join(' · '));
 
+    set('card-view-analogy', cardAnalogyHTML(c));
+    const marksEl = document.getElementById('card-view-marks');
+    if (marksEl) {
+        marksEl.innerHTML = ['star', 'flash'].map(k => markPillHTML(k, { tag: 'button', label: true, on: (c.marks || []).includes(k),
+            attrs: `onclick="window.toggleArchiveMark(${Number(cardId)}, '${k}')"` })).join('');
+    }
+
     const bind = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = () => { closeCardView(); fn(cardId); }; };
     bind('card-view-edit', id => requestEditCard(id));
     bind('card-view-move', id => requestMoveCard(id));
@@ -1895,6 +1907,23 @@ window.openCardView = function(cardId) {
 
     modal.classList.remove('hidden');
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
+};
+
+// Пометки «важно» и «изменилось» в карточке из списка; уходят через очередь с client_id
+window.toggleArchiveMark = function(cardId, mark) {
+    const c = (localCardsArchive || []).find(x => x.id === cardId);
+    if (!c) return;
+    const on = !(c.marks || []).includes(mark);
+    window.setCardMark(cardId, mark, on);
+    if (typeof triggerHaptic === 'function') triggerHaptic('light');
+    const marksEl = document.getElementById('card-view-marks');
+    if (marksEl) marksEl.querySelectorAll('button').forEach(b => {
+        const k = b.classList.contains('mark-pill--star') ? 'star' : 'flash';
+        const is = (c.marks || []).includes(k);
+        b.classList.toggle('is-on', is);
+        b.setAttribute('aria-pressed', is ? 'true' : 'false');
+    });
+    renderFilteredArchiveDOM();
 };
 
 window.closeCardView = function() {

@@ -16,6 +16,7 @@ from statistics import median
 from app.core.config import settings
 from app.services.ai_gateway import coverage
 from app.services.ai_gateway.lesson_style import compress_text, split_long_text, word_count
+from app.services import lesson_paragraphs
 from app.services.blur_markup import strip_blur_markup
 
 VARIANTS = ("typing", "instant", "compressed")
@@ -228,13 +229,15 @@ def present_lesson(lesson: dict | None, cards: list | None = None, variant: str 
             s.pop("ask", None)
         if variant == "compressed" and s["say"]:
             s["say"] = compress_text(s["say"], 0.5, protect)
-        chunks = split_long_text(s["say"]) or [s["say"]]
+        # Урок-абзацы (колода): текст не режем на строки, абзац читается целиком
+        chunks = [s["say"]] if out.get("para") else (split_long_text(s["say"]) or [s["say"]])
         s["say"] = chunks[0]
         screens.append(s)
         for extra in chunks[1:]:
             screens.append({"say": extra, "emo": "talk", "focus": list(s.get("focus") or [])})
 
     link_cards(screens, cards)
+    lesson_paragraphs.annotate_accents(screens, cards)     # цветовые акценты прямо в тексте; разметка [[ ]] / ** ** снимается
     out["screens"] = screens
     out["format"] = 2
     return out

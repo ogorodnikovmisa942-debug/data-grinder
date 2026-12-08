@@ -1,0 +1,25 @@
+    <!-- Учебная группа: рейтинг, приглашение, выход -->
+    <div id="group-modal" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" class="hidden fixed inset-0 z-[118] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs font-sans" onclick="if (event.target === this) closeGroupModal()" style="touch-action: manipulation; isolation: isolate;">
+        <div class="card-view-sheet">
+            <div class="flex items-center justify-between gap-2 mb-3">
+                <h3 id="group-modal-title" class="group-title">Группа</h3>
+                <button type="button" onclick="closeGroupModal()" aria-label="Закрыть" class="card-view-close">
+                    <span class="material-symbols-outlined">close</span>
+                </button>
+            </div>
+            <div class="card-view-scroll">
+                <p id="group-summary" class="group-note"></p>
+                <ol id="group-table" class="group-table"></ol>
+                <p class="group-note">Очки копятся с момента вступления: повторение в срок — 1, урок — 10, билет письменно — 5.</p>
+            </div>
+            <div class="group-actions">
+                <button type="button" class="oq-btn oq-btn-primary" onclick="inviteGroup()">Позвать в группу</button>
+                <button id="group-leave-btn" type="button" class="oq-btn" onclick="askLeaveGroup()">Выйти из группы</button>
+                <div id="group-leave-confirm" class="hidden group-confirm">
+                    <span>Выйти из группы?</span>
+                    <button type="button" class="oq-btn" onclick="leaveGroup()">Да</button>
+                    <button type="button" class="oq-btn" onclick="cancelLeaveGroup()">Нет</button>
+                </div>
+            </div>
+        </div>
+    </div>

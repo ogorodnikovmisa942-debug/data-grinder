@@ -15,6 +15,7 @@ from app.database.models import (
     Card, ReviewLog, Phrase, Category, KnowledgeNode, KnowledgeEdge, PracticeItem, PracticeSessionLog, UserSetting, GenerationJob, LearningEvent, utc_now
 )
 from app.services.ai_gateway import regenerate_card_mnemonic
+from app.services.marks import card_marks
 from app.services.graph_service import resolve_subject_alias, get_all_subject_aliases
 from app.services.card_db_sync import check_experiment_lock
 from app.services.knowledge_path import wipe_subject
@@ -116,6 +117,8 @@ async def get_all_cards(
                 "last_review": c.last_review.isoformat() if c.last_review else None,
                 "lapses": c.lapses or 0,
                 "stability": round(c.stability or 0.0, 1),
+                "user_analogy": c.user_analogy,
+                "marks": card_marks(c),
             }
             for c in cards
         ]
@@ -390,6 +393,70 @@ async def restore_card(card_id: int, current_user: str = Depends(get_current_use
     db.add(LearningEvent(user_id=current_user, subject=card.subject, node_id=card.node_id, card_id=card.id, kind="card_restore"))
     await db.commit()
     return {"status": "success", "card_id": card.id, "suspended": False}
+
+
+# --- 5.6 СВОЯ АНАЛОГИЯ: ИЗМЕНИТЬ И УДАЛИТЬ ---
+class CardAnalogyIn(BaseModel):
+    text: str = Field("", max_length=500)                 # пусто — удалить аналогию
+    client_id: str | None = Field(None, max_length=64)    # повтор после обрыва связи не записывается дважды
+
+
+async def _analogy_cards(db: AsyncSession, user_id: str, card: Card) -> list[Card]:
+    """Карточки, несущие ту же аналогию: аналогия записывается на все карточки темы (в том числе отложенные)."""
+    if not card.user_analogy:
+        return []
+    if card.node_id is None:
+        return [card]
+    text = (card.user_analogy or {}).get("text")
+    rows = (await db.execute(select(Card).where(Card.user_id == user_id, Card.node_id == card.node_id,
+                                                Card.user_analogy.isnot(None)))).scalars().all()
+    same = [c for c in rows if (c.user_analogy or {}).get("text") == text]
+    return same if card in same else same + [card]
+
+
+async def _change_analogy(db: AsyncSession, user_id: str, card_id: int, text: str, client_id: str | None) -> dict:
+    from app.services.client_requests import already_done, commit_once
+    card = await _own_card(db, user_id, card_id)
+    text = " ".join((text or "").split())
+    if 0 < len(text) < 3:
+        raise HTTPException(status_code=422, detail="Аналогия слишком короткая")
+    if await already_done(db, user_id, client_id):
+        return {"status": "success", "analogy": card.user_analogy, "cards": 0, "duplicate": True}
+    cards = await _analogy_cards(db, user_id, card)
+    old = card.user_analogy or {}
+    new = None
+    if text:
+        same = text == old.get("text")
+        # Проверка «где ломается» относилась к прежнему тексту: при изменении её нет
+        new = {"text": text, "breaks": old.get("breaks") if same else None, "checked": bool(old.get("checked")) if same else False,
+               "at": utc_now().isoformat(timespec="seconds")}
+    for c in cards:
+        c.user_analogy = dict(new) if new else None
+    if not await commit_once(db, user_id, client_id, "analogy"):
+        return {"status": "success", "analogy": new, "cards": len(cards), "duplicate": True}
+    return {"status": "success", "analogy": new, "cards": len(cards), "card_ids": [c.id for c in cards]}
+
+
+@router.put("/cards/{card_id}/analogy")
+async def edit_card_analogy(card_id: int, payload: CardAnalogyIn, current_user: str = Depends(get_current_user_id),
+                            db: AsyncSession = Depends(get_db)):
+    """Изменить свою аналогию: новый текст ложится на все карточки темы, где стояла эта аналогия."""
+    if not " ".join(payload.text.split()):
+        raise HTTPException(status_code=422, detail="Введите текст аналогии")
+    return await _change_analogy(db, current_user, card_id, payload.text, payload.client_id)
+
+
+@router.delete("/cards/{card_id}/analogy")
+async def delete_card_analogy(card_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """Удалить свою аналогию со всех карточек темы, где она стояла."""
+    return await _change_analogy(db, current_user, card_id, "", None)
+
+
+@router.post("/cards/{card_id}/analogy")
+async def post_card_analogy(card_id: int, payload: CardAnalogyIn, current_user: str = Depends(get_current_user_id),
+                            db: AsyncSession = Depends(get_db)):
+    """То же через очередь запросов (она шлёт только POST, с client_id): пустой text — удалить, иначе изменить."""
+    return await _change_analogy(db, current_user, card_id, payload.text, payload.client_id)
 
 
 # --- 6. МИГРАЦИЯ КАРТОЧЕК МЕЖДУ ПРЕДМЕТАМИ ---

@@ -1759,6 +1759,17 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
     lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements,
                                   learner=learner)
     repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind, learner=learner)
+    # Карточка, ответа которой нет в уроке даже после правки, получает короткий экран-факт (без вызова ИИ)
+    from app.services import lesson_paragraphs
+    cover = {"cards": 0, "covered": 0, "added": 0, "nodes": 0}
+    for k, lesson in lessons.items():
+        st = lesson_paragraphs.append_uncovered(lesson, cards_by_node.get(k) or [])
+        cover["cards"] += st["cards"]
+        cover["covered"] += st["covered"]
+        cover["added"] += st["added_extra"]
+        cover["nodes"] += 1 if st["added_extra"] else 0
+    print(f"[Path Builder] LESSON COVERAGE: {cover}", flush=True)
+    repair_report["coverage"] = cover
 
     packs = {k: {"lesson": lessons.get(k), "cards": cards_by_node[k]} for k in order if cards_by_node.get(k)}
     pretests, pretest_report = await pretest_task

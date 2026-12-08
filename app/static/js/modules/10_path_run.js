@@ -648,6 +648,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         const exam = typeof loadExamOverview === 'function' ? await loadExamOverview(subject) : { active: false };
         renderStarterExam(exam);
         refreshStarterPriority(subject);
+        if (typeof refreshStarterGroup === 'function') refreshStarterGroup(subject);
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
         const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };

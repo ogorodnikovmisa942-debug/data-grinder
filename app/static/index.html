@@ -48,7 +48,7 @@
             border-radius: 9999px;
         }
     </style>
-    <link rel="stylesheet" href="/css/main.css?v=49">
+    <link rel="stylesheet" href="/css/main.css?v=54">
     <link rel="stylesheet" href="/css/pretest.css?v=1">
 </head>
 <body class="bg-background text-on-background h-screen flex flex-col overflow-hidden">
@@ -119,6 +119,12 @@
                     <button id="starter-priority" type="button" class="starter-exam starter-priority hidden" onclick="switchToPrioritySubject()">
                         <span class="material-symbols-outlined">priority_high</span>
                         <span id="starter-priority-text" class="starter-exam-text"></span>
+                        <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
+                    </button>
+
+                    <button id="starter-group" type="button" class="starter-exam hidden" onclick="openGroupModal()">
+                        <span class="material-symbols-outlined">groups</span>
+                        <span id="starter-group-text" class="starter-exam-text"></span>
                         <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
                     </button>
 
@@ -479,6 +485,8 @@
                 <button data-filter="all" class="archive-filter archive-filter-on">Все</button>
                 <button data-filter="review" class="archive-filter">Изучаю</button>
                 <button data-filter="new" class="archive-filter">Новые</button>
+                <button data-filter="star" class="archive-filter">Важные</button>
+                <button data-filter="flash" class="archive-filter">Изменились</button>
             </div>
             <div class="archive-search shrink-0 mb-sm">
                 <span class="material-symbols-outlined archive-search-icon">search</span>
@@ -1256,6 +1264,8 @@
                     <p class="card-view-label mnemonic-label">Ассоциация</p>
                     <p id="card-view-mnemonic" class="select-text"></p>
                 </div>
+                <div id="card-view-analogy"></div>
+                <div id="card-view-marks" class="card-view-marks"></div>
                 <p id="card-view-meta" class="card-view-meta"></p>
             </div>
             <div class="card-view-actions">
@@ -1905,6 +1915,7 @@
                     </details>
 
                     <button id="exam-sim-btn" type="button" class="oq-btn" onclick="examSimStart()">Симулятор: вытянуть билет</button>
+                    <button id="exam-group-btn" type="button" class="oq-btn hidden" onclick="inviteGroupFromExam()">Позвать группу</button>
 
                     <div id="exam-missing-wrap" class="hidden flex flex-col gap-2">
                         <h4 id="exam-missing-title" class="exam-section">Нет в книге</h4>
@@ -1990,7 +2001,33 @@
         </div>
     </div>
 
+        <!-- Учебная группа: рейтинг, приглашение, выход -->
+    <div id="group-modal" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" class="hidden fixed inset-0 z-[118] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs font-sans" onclick="if (event.target === this) closeGroupModal()" style="touch-action: manipulation; isolation: isolate;">
+        <div class="card-view-sheet">
+            <div class="flex items-center justify-between gap-2 mb-3">
+                <h3 id="group-modal-title" class="group-title">Группа</h3>
+                <button type="button" onclick="closeGroupModal()" aria-label="Закрыть" class="card-view-close">
+                    <span class="material-symbols-outlined">close</span>
+                </button>
+            </div>
+            <div class="card-view-scroll">
+                <p id="group-summary" class="group-note"></p>
+                <ol id="group-table" class="group-table"></ol>
+                <p class="group-note">Очки копятся с момента вступления: повторение в срок — 1, урок — 10, билет письменно — 5.</p>
+            </div>
+            <div class="group-actions">
+                <button type="button" class="oq-btn oq-btn-primary" onclick="inviteGroup()">Позвать в группу</button>
+                <button id="group-leave-btn" type="button" class="oq-btn" onclick="askLeaveGroup()">Выйти из группы</button>
+                <div id="group-leave-confirm" class="hidden group-confirm">
+                    <span>Выйти из группы?</span>
+                    <button type="button" class="oq-btn" onclick="leaveGroup()">Да</button>
+                    <button type="button" class="oq-btn" onclick="cancelLeaveGroup()">Нет</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
-    <script src="/js/app.js?v=147"></script>
+
+    <script src="/js/app.js?v=151"></script>
 </body>
 </html>

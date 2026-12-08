@@ -21,7 +21,7 @@ from sqlalchemy import select, func, or_, delete
 from app.core.config import settings
 from app.core.timeutil import user_day_start, get_user_timezone, local_now, to_local_date
 from app.database.models import (
-    Card, Phrase, ReviewLog, KnowledgeNode, NodeProgress, ExamPlan, ExamTicket, PracticeSessionLog, utc_now,
+    Card, Phrase, ReviewLog, KnowledgeNode, NodeProgress, ExamPlan, ExamTicket, LearningEvent, PracticeSessionLog, utc_now,
 )
 from app.services.open_answer import points_from_bullets, derive_key_points
 from app.services.ticket_nodes import distinct_topic_names
@@ -900,13 +900,22 @@ async def change_exam_date(db, user_id: str, subject: str, exam_date: date) -> E
     return plan
 
 
+async def _record_ticket_answer(db, user_id: str, plan: ExamPlan, ticket: ExamTicket, answer: str) -> None:
+    """Билет отвечен письменно: след для рейтинга учебной группы (study_groups: +5 за билет, раз в сутки)."""
+    if (answer or "").strip() and ticket.card_id:
+        db.add(LearningEvent(user_id=user_id, subject=plan.subject, card_id=ticket.card_id, kind="ticket_answer",
+                             payload={"ticket_id": ticket.id}))
+        await db.commit()
+
+
 async def simulator_check(db, user_id: str, ticket_id: int, answer: str) -> dict:
     """Ответ на билет сверяется с тезисами эталона: что названо, что названо частично, что упущено."""
     from app.services.open_answer import grade_answer
-    ticket, _ = await _own_ticket(db, user_id, ticket_id)
+    ticket, plan = await _own_ticket(db, user_id, ticket_id)
     card = (await db.execute(select(Card).where(Card.id == ticket.card_id, Card.user_id == user_id))).scalar_one_or_none() if ticket.card_id else None
     if not card:
         raise LookupError("У билета нет эталона")
+    await _record_ticket_answer(db, user_id, plan, ticket, answer)
     res = grade_answer(answer, card.key_points, strip_blur_markup(card.translation))
     pts = res["points"]
     return {
@@ -926,7 +935,7 @@ async def ai_check_ticket(db, user_id: str, ticket_id: int, answer: str) -> dict
     from app.services.ai_gateway.answer_judge import judge_answer
     from app.services.open_answer import derive_key_points, normalize_key_points
     from app.services.quota import AI_CHECK_PREFIX, enforce_ai_check
-    ticket, _ = await _own_ticket(db, user_id, ticket_id)
+    ticket, plan = await _own_ticket(db, user_id, ticket_id)
     card = (await db.execute(select(Card).where(Card.id == ticket.card_id, Card.user_id == user_id))).scalar_one_or_none() if ticket.card_id else None
     if not card:
         raise LookupError("У билета нет эталона")
@@ -943,6 +952,7 @@ async def ai_check_ticket(db, user_id: str, ticket_id: int, answer: str) -> dict
         if calls:
             from app.services.generation_worker import _record_path_calls
             await _record_path_calls(f"{AI_CHECK_PREFIX}{ticket_id}", user_id, calls)
+    await _record_ticket_answer(db, user_id, plan, ticket, answer)
     return {**result, "reference": strip_blur_markup(card.translation), "checks_left": left}
 
 
