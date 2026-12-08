@@ -165,7 +165,38 @@ function lessonTypeDelay(ch) {
     return LESSON_TYPE_MS;
 }
 
-function sayLesson(text, emotionAfter, reaction) {
+// Цветовые акценты прямо в тексте: accents = [{text, kind: 'term'|'key'|'number'}] (точные подстроки text).
+// Строим HTML из кусков сырой строки по индексам, каждый кусок экранируется; чужой текст в разметку не попадает.
+function lessonAccentHTML(text, accents) {
+    const src = String(text == null ? '' : text);
+    const spans = [];
+    (Array.isArray(accents) ? accents : []).forEach(a => {
+        const t = a && typeof a.text === 'string' ? a.text : '';
+        if (!t) return;
+        const start = src.indexOf(t);
+        if (start < 0) return;
+        const end = start + t.length;
+        if (spans.some(s => start < s.end && s.start < end)) return;
+        const kind = ['term', 'key', 'number'].includes(a.kind) ? a.kind : 'key';
+        spans.push({ start, end, kind });
+    });
+    spans.sort((x, y) => x.start - y.start);
+    let html = '';
+    let pos = 0;
+    spans.forEach(s => {
+        html += escapeHTML(src.slice(pos, s.start));
+        html += `<mark class="lesson-accent lesson-accent--${s.kind}">${escapeHTML(src.slice(s.start, s.end))}</mark>`;
+        pos = s.end;
+    });
+    return html + escapeHTML(src.slice(pos));
+}
+
+function setLessonText(el, text, accents) {
+    if (accents && accents.length) el.innerHTML = lessonAccentHTML(text, accents);
+    else el.textContent = text;
+}
+
+function sayLesson(text, emotionAfter, reaction, accents) {
     const textEl = document.getElementById('lesson-text');
     clearTimeout(lessonTypeTimer);
     lessonTypeTimer = null;
@@ -177,7 +208,7 @@ function sayLesson(text, emotionAfter, reaction) {
     // Печать по буквам отнимает контроль (не пробежать глазами, не видно длину): по умолчанию текст сразу целиком.
     // Печать — только по выбору в настройках или в варианте эксперимента «typing»
     if (!lessonTypingEnabled() || !lessonState) {
-        textEl.textContent = text;
+        setLessonText(textEl, text, accents);
         textEl.classList.remove('is-typing');
         setLessonCat(emotionAfter, reaction);
         return;
@@ -190,7 +221,7 @@ function sayLesson(text, emotionAfter, reaction) {
     const finish = () => {
         clearTimeout(lessonTypeTimer);
         lessonTypeTimer = null;
-        textEl.textContent = text;
+        setLessonText(textEl, text, accents);     // печатали простым текстом, акценты проявляются по окончании
         textEl.classList.remove('is-typing');
         if (lessonState) lessonState.typingDone = null;
         setLessonCat(emotionAfter, reaction);
@@ -384,7 +415,7 @@ function renderLessonScreen() {
     if (s.ask) {
         renderLessonAsk(s);
     } else {
-        sayLesson(s.say, s.emo || 'idle');
+        sayLesson(s.say, s.emo || 'idle', undefined, s.accents);
         setLessonReaction(null);
     }
 
@@ -1038,7 +1069,7 @@ function showLessonAskResult(s, attempt, fresh) {
         explain.innerHTML = `${framing ? `<p class="lesson-explain-lead">${escapeHTML(framing)}</p>` : ''}<p class="lesson-explain-text"></p>`;
         explain.classList.remove('hidden');
         const textEl = explain.querySelector('.lesson-explain-text');
-        if (textEl) textEl.textContent = s.say || '';
+        if (textEl) setLessonText(textEl, s.say || '', s.accents);
         if (fresh && !prefersReducedMotion()) restartCssAnimation(explain, 'bubble-swap');
     }
 

@@ -216,4 +216,136 @@ def needs_rebuild(lesson: dict | None) -> bool:
     return True
 
 
-__all__ = ["paragraphize", "ensure_card_coverage", "append_uncovered", "fact_sentence", "sentence", "needs_rebuild", "card_coverage"]
+# ---------------------------------------------------------------------------
+# Акценты в тексте экрана: точные подстроки say, которые фронтенд подсвечивает цветом прямо в тексте
+# ---------------------------------------------------------------------------
+
+MAX_ACCENTS = 4
+MAX_PER_KIND = 2                   # терминов и ключей на экран не больше, чтобы осталось место числам и ссылкам на нормы
+_VERBISH_RE = re.compile(r"(?:ет|ёт|ит|ут|ют|ат|ят|ся|ть)$")
+ACCENT_STEM_MIN = 5                # общий префикс слов (устойчиво к падежам), знаков
+_MARK_RE = re.compile(r"\[\[(.+?)\]\]|\*\*(.+?)\*\*", re.S)
+_WORD_RE = re.compile(r"[\w-]+", re.UNICODE)
+_SENT_START_RE = re.compile(r"(?:^|(?<=[.!…])\s+)(?=[A-ZА-ЯЁ])")
+_TERM_RE = re.compile(r"([^\s—:.!?,;«»\"()][^—:.!?,;«»\"()]*?)\s*(?:—|:)(?=\s)")
+_REF_RE = re.compile(r"\b(?:гл|ст|п|ч|абз|пп)\.\s*\d+(?:[-.]\d+)*(?:\s+[А-ЯЁ][а-яё]+)?")
+_QTY_RE = re.compile(r"\b\d+(?:[,.]\d+)?\s*(?:%|дн\w*|суток|сутки|лет|год\w*|месяц\w*|недел\w*|час\w*|тыс\w*|млн|руб\w*|базов\w+\s+величин\w*)")
+_YEAR_RE = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b(?:\s+год\w*)?")
+_LEAD_RE = re.compile(r"^(Ещё важно)\.")
+
+
+def _norm_word(w: str) -> str:
+    return w.lower().replace("ё", "е")
+
+
+def _words(text: str) -> list[tuple[str, int, int]]:
+    return [(_norm_word(m.group()), m.start(), m.end()) for m in _WORD_RE.finditer(text)]
+
+
+def _same_word(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n >= ACCENT_STEM_MIN and n >= min(len(a), len(b)) - 3
+
+
+def _find_term(say_words: list, term: str) -> list[tuple[int, int]]:
+    """Вхождения термина (слова подряд, с учётом окончаний) в тексте: [(start, end)]."""
+    tw = [w for w, _, _ in _words(term)]
+    if not tw or (len(tw) == 1 and len(tw[0]) < ACCENT_STEM_MIN):
+        return []
+    out = []
+    for i in range(len(say_words) - len(tw) + 1):
+        if all(_same_word(say_words[i + j][0], tw[j]) for j in range(len(tw))):
+            out.append((say_words[i][1], say_words[i + len(tw) - 1][2]))
+    return out
+
+
+def card_key_terms(card) -> list[str]:
+    """Ключевые термины карточки: слова разметки размытия в ответе, определяемое слово перед « — », предмет вопроса «Что такое X?»."""
+    tr = str(_get(card, "translation") or "")
+    terms = [m.group(1) or m.group(2) for m in _MARK_RE.finditer(tr)]
+    plain = re.sub(r"\s+", " ", strip_blur_markup(tr)).strip()
+    head = re.match(r"^([^—:.!?;,]{3,40}?)\s+—\s", plain)
+    if head and len(head.group(1).split()) <= 4 and all(len(w) >= 3 for w in head.group(1).split()[:1]):
+        terms.append(head.group(1))
+    q = re.sub(r"\s+", " ", strip_blur_markup(str(_get(card, "text") or ""))).strip()
+    m = _DEFINITION_RE.match(q)
+    if m:
+        terms.append(m.group(1))
+    return [t.strip() for t in terms if t and t.strip()]
+
+
+def compute_accents(say: str, cards: list | None = None) -> tuple[str, list[dict]]:
+    """(say без разметки [[…]]/**…**, акценты). Акцент — {"text": подстрока say, "kind": "term"|"key"|"number"};
+    не больше MAX_ACCENTS, без пересечений, порядок как в тексте. Приоритет: разметка, «Ещё важно» (остаётся в тексте),
+    ключевые термины карточек экрана, определяемое слово в начале фразы, числа и ссылки на нормы."""
+    say = str(say or "")
+    cands: list[tuple[int, int, str]] = []          # (start, end, kind) в порядке приоритета
+
+    # a) явная разметка: снимаем и запоминаем позиции
+    parts, pos, out_len = [], 0, 0
+    for m in _MARK_RE.finditer(say):
+        parts.append(say[pos:m.start()])
+        out_len += m.start() - pos
+        inner = m.group(1) if m.group(1) is not None else m.group(2)
+        cands.append((out_len, out_len + len(inner), "key"))
+        parts.append(inner)
+        out_len += len(inner)
+        pos = m.end()
+    parts.append(say[pos:])
+    say = "".join(parts)
+
+    lead = _LEAD_RE.match(say)
+    if lead:
+        cands.append((lead.start(1), lead.end(1), "term"))
+
+    say_words = _words(say)
+    for card in cards or []:
+        for term in card_key_terms(card):
+            hits = _find_term(say_words, term)
+            if hits:
+                cands.append((hits[0][0], hits[0][1], "key"))
+
+    for sm in _SENT_START_RE.finditer(say):
+        start = sm.end()
+        if say[:sm.start()].rstrip().endswith("?"):
+            continue                                  # после вопроса идёт ответ, а не определяемое слово
+        m = _TERM_RE.match(say, start)
+        if m and len(m.group(1).split()) <= 5 and m.group(1)[0].isupper() \
+                and not any(_VERBISH_RE.search(_norm_word(w)) for w in m.group(1).split()[1:]):     # «Курс изучает организацию:» — не термин
+            cands.append((m.start(1), m.end(1), "term"))
+
+    for rx in (_REF_RE, _QTY_RE, _YEAR_RE):
+        cands += [(m.start(), m.end(), "number") for m in rx.finditer(say)]
+
+    chosen: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for s, e, kind in cands:
+        text = say[s:e]
+        if len(chosen) >= MAX_ACCENTS or text.lower() in seen:
+            continue
+        if kind != "number" and sum(1 for _, _, k in chosen if k == kind) >= MAX_PER_KIND:
+            continue
+        if any(s < ce and cs < e for cs, ce, _ in chosen):
+            continue
+        chosen.append((s, e, kind))
+        seen.add(text.lower())
+    chosen.sort()
+    return say, [{"text": say[s:e], "kind": kind} for s, e, kind in chosen]
+
+
+def annotate_accents(screens: list[dict], cards: list | None = None) -> None:
+    """Каждому экрану: say без разметки и accents (см. compute_accents). Берутся карточки, привязанные к экрану."""
+    by_id = {_get(c, "id"): c for c in cards or [] if _get(c, "id") is not None}
+    for s in screens:
+        linked = [by_id[cid] for cid in s.get("cards") or [] if cid in by_id]
+        s["say"], s["accents"] = compute_accents(s.get("say"), linked)
+
+
+__all__ = ["paragraphize", "ensure_card_coverage", "append_uncovered", "fact_sentence", "sentence", "needs_rebuild", "card_coverage",
+           "compute_accents", "annotate_accents", "card_key_terms"]

@@ -2205,3 +2205,20 @@ button[onclick="openOpenQuestionsModal()"] { border-color: transparent !importan
 @media (max-width: 640px) {
     .cfg-card, .practice-gold-box, .kgp-sect { border-left-color: transparent; border-right-color: transparent; }
 }
+
+/* Акценты в тексте урока (ставит сервер: accents у экрана). Без рамок: цвет и вес, у «ключа» мягкая подложка */
+:root {
+    --lesson-accent-term: #4338ca; --lesson-accent-number: #4f46e5;
+    --lesson-accent-key-bg: rgba(245, 158, 11, 0.22);
+}
+.dark {
+    --lesson-accent-term: #c7d2fe; --lesson-accent-number: #a5b4fc;
+    --lesson-accent-key-bg: rgba(251, 191, 36, 0.20);
+}
+.lesson-accent { background: transparent; color: inherit; font-weight: 600; }
+.lesson-accent--term { color: var(--lesson-accent-term); }
+.lesson-accent--number { color: var(--lesson-accent-number); font-variant-numeric: tabular-nums; }
+.lesson-accent--key {
+    background: var(--lesson-accent-key-bg); border-radius: 4px; padding: 0 2px; font-weight: 500;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
