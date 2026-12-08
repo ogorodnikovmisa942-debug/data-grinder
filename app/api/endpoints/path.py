@@ -15,7 +15,7 @@ from app.services import lesson_flow
 from app.services.client_requests import already_done, commit_once
 from app.services.knowledge_path import (
     get_path_state, is_node_open, complete_lesson, fact_texts, next_path_step, get_day_plan, get_today_summary,
-    normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source,
+    normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source, subject_from_deck,
 )
 from app.services.exam_prep import EXAM_STEP_LIMITS
 from app.services.pretest import pretest_payload, find_item, record_attempt
@@ -142,13 +142,16 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     node = await _get_own_node(db, current_user, node_id)
     is_intro = node.node_key == INTRO_KEY
     if not is_intro and not await is_node_open(db, current_user, node):
-        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
+        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освойте предыдущие темы")
     # Урок как серия вопросов: старые уроки получают действия по эвристике, длинные реплики делятся, вариант эксперимента
     # «compressed» сжимается без ИИ. Исходный урок в базе не меняется.
     variant = lesson_flow.assign_variant(current_user, node.id)
     cards = [] if is_intro else await _node_cards(db, current_user, node.id)
     lesson = lesson_flow.present_lesson(node.lesson, cards, variant, seed=str(node.id), convert=not is_intro)
     learner = _context_dict(await get_learner_context(db, current_user, node.subject))
+    from_deck = await subject_from_deck(db, current_user, node.subject)
+    if from_deck:
+        learner["asked"] = True       # курс из колоды: цель и содержание известны, вопросов перед первым уроком нет
     if lesson:
         db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="open", variant=variant,
                              words=lesson_flow.lesson_words(lesson), payload={"intro": is_intro}))
@@ -156,7 +159,7 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     return {
         "node": node.to_dict(), "lesson": lesson, "intro": is_intro, "facts": fact_texts(node.facts), "subject": node.subject,
         "delivery": {"variant": variant, "typing": variant == "typing", "mode": settings.LESSON_TEXT_AB},
-        "learner_context": learner,
+        "learner_context": learner, "from_deck": from_deck,
         "analogy_check": _analogy_check_on(),
         "pretest": None if is_intro else await pretest_payload(db, node, current_user),
     }
@@ -253,7 +256,7 @@ async def get_node_facts(node_id: int, current_user: str = Depends(get_current_u
     """«Конспект темы»: факты книги, которых нет в карточках, в порядке книги. Закрытая тема конспекта не отдаёт."""
     node = await _get_own_node(db, current_user, node_id)
     if not await is_node_open(db, current_user, node):
-        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
+        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освойте предыдущие темы")
     return {"node": node.to_dict(), "facts": fact_texts(node.facts)}
 
 

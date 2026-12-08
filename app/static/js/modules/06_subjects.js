@@ -101,7 +101,7 @@ window.shareSubjectDeck = async function(subjectSlug) {
         const shareUrl = data.share_url;
         const deckTitle = data.title || subjectLabel(subjectSlug);
         const totalCards = data.total_cards || 0;
-        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Открой ссылку для добавления в бота:`;
+        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Откройте ссылку для добавления в бота:`;
         const tgShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareMsg)}`;
         
         if (window.Telegram?.WebApp?.openTelegramLink) {
@@ -197,7 +197,7 @@ window.exportSubjectAnki = async function(mode) {
         setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
         console.error('Сбой экспорта в Anki:', e);
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
     }
 };
 

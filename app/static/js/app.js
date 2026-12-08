@@ -3651,7 +3651,7 @@ function renderFilteredArchiveDOM() {
     }
     
     if (filtered.length === 0) { 
-        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавь материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
+        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавьте материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
         return; 
     }
     
@@ -3839,7 +3839,7 @@ async function renderRemainingToLearn(data) {
         : (!total ? 'Пока пусто' : (inProgress ? 'Новых нет' : 'Всё изучено')));
     set('stats-left-days', left
         ? `≈ ${days} дн. при лимите ${limit}/день`
-        : (!total ? 'загрузи учебник или конспект — появятся карточки'
+        : (!total ? 'загрузите учебник или конспект — появятся карточки'
             : (inProgress ? `${inProgress} в изучении — закрепятся в повторениях` : 'новых карточек не осталось')));
     const row = document.getElementById('stats-left-topics-row');
     const subject = currentSubject !== 'all' ? currentSubject : (typeof getActiveDeckSubject === 'function' ? getActiveDeckSubject() : '');
@@ -5259,7 +5259,7 @@ window.handleImageOcr = async function(event) {
         }
 
         if (statusEl) {
-            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверь текст и нажми «Создать карточки»`;
+            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверьте текст и нажмите «Создать карточки»`;
             statusEl.className = "text-[10px] font-mono text-center text-primary font-bold py-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-xl px-2 border border-neutral-300 dark:border-neutral-700 block flex items-center justify-center gap-1";
         }
 
@@ -6737,7 +6737,7 @@ window.shareSubjectDeck = async function(subjectSlug) {
         const shareUrl = data.share_url;
         const deckTitle = data.title || subjectLabel(subjectSlug);
         const totalCards = data.total_cards || 0;
-        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Открой ссылку для добавления в бота:`;
+        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Откройте ссылку для добавления в бота:`;
         const tgShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareMsg)}`;
         
         if (window.Telegram?.WebApp?.openTelegramLink) {
@@ -6833,7 +6833,7 @@ window.exportSubjectAnki = async function(mode) {
         setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
         console.error('Сбой экспорта в Anki:', e);
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
     }
 };
 
@@ -9972,7 +9972,7 @@ let kgViewMode = (() => {
 let kgFocusId = null;     // тема в центре «Фокуса»
 let kgSunZoom = null;     // приближённая тема в «Кругах»
 
-const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'ты здесь', open: 'открыто', lock: 'закрыто' };
+const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'вы здесь', open: 'открыто', lock: 'закрыто' };
 
 window.setKgViewMode = function(mode) {
     kgViewMode = KG_VIEWS.includes(mode) ? mode : 'path';
@@ -10094,13 +10094,13 @@ function kgRenderPath(M, el) {
             step++;
             const inner = icon[s] ? `<span class="material-symbols-outlined" aria-hidden="true">${icon[s]}</span>` : (n.tier === 3 ? '?' : step);
             const catHtml = s === 'cur' && cat
-                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">ты здесь</span>`
+                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">вы здесь</span>`
                 : '';
             return `<div class="kgp-stop"><button type="button" class="kgp-node kgp-${s}${n.tier === 1 ? ' kgp-topic' : ''}" style="left:${x}%" data-kgnode="${escapeHTML(String(n.id))}"
                 aria-label="${escapeHTML(n.name)}: ${KG_ST_NAMES[s]}">${inner}</button>
                 <div class="kgp-cap" style="left:${x}%">${escapeHTML(n.name)}</div>${catHtml}</div>`;
         }).join('');
-        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · ты здесь' : ''}</small>
+        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · вы здесь' : ''}</small>
             <div class="kgp-bar"><i style="width:${Math.round(100 * done / sec.nodes.length)}%"></i></div></div><div class="kgp-trail">${stops}</div>`;
     }).join('');
     el.appendChild(sc);
@@ -10137,7 +10137,7 @@ function kgRenderFocus(M, el) {
     html += `<button type="button" class="kgf-node kgf-center kgf-${M.st(c)}" style="left:${cx}px;top:${cy}px" data-kgopen="1">${escapeHTML(c.name)}<small>${tierName(c)} · ${KG_ST_NAMES[M.st(c)]}</small></button>`;
     html += pos.map(p => `<button type="button" class="kgf-node kgf-${M.st(p.n)}" style="left:${p.px}px;top:${p.py}px" data-kgfocus="${escapeHTML(String(p.n.id))}">${escapeHTML(p.n.name)}<small>${escapeHTML(p.rel)}</small></button>`).join('');
     html += `<div class="kgf-foot">${nb.length ? 'Тап по соседу — перейти к нему. Тап по центру — урок и карточки.' : 'У этой темы нет связей в карте.'}
-        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «ты здесь»</button>' : ''}</div>`;
+        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «вы здесь»</button>' : ''}</div>`;
     el.innerHTML = html;
     el.querySelectorAll('[data-kgfocus]').forEach(b => b.addEventListener('click', () => {
         kgFocusId = b.dataset.kgfocus;
@@ -10234,10 +10234,10 @@ let currentPracticeSubject = '';
 let practiceStreak = 0;
 
 const PRACTICE_CAT_INTRO = {
-    recall: 'Варианты похожи — выбирай внимательно.',
+    recall: 'Варианты похожи — выбирайте внимательно.',
     situational: 'Разберём ситуацию: какое правило здесь работает?',
     relation: 'Как связаны эти темы?',
-    check: 'Вопрос из урока — помнишь, о чём мы говорили?'
+    check: 'Вопрос из урока — помните, о чём мы говорили?'
 };
 // Меньше заданий — это не тест, а угадайка
 const PRACTICE_MIN_ITEMS = 4;
@@ -10308,7 +10308,7 @@ window.startPracticeSession = async function(customSub) {
 
         // Тест собирается только из выученного: пройденные уроки и их выученные карточки
         if (!practiceItems || practiceItems.length < PRACTICE_MIN_ITEMS) {
-            alert("Тест собирается только из того, что ты уже выучил. Пройди ещё тему и выучи её карточки — тогда будет из чего собрать практику.");
+            alert("Тест собирается только из того, что вы уже выучили. Пройдите ещё тему и выучите её карточки — тогда будет из чего собрать практику.");
             closePracticeModal();
             return;
         }
@@ -10346,14 +10346,14 @@ function renderPracticeQuestion() {
     if (typeBadge) {
         const typeConfigs = {
             'situational': { icon: 'psychology', label: 'СИТУАЦИОННЫЙ КЕЙС' },
-            'recall': { icon: 'quiz', label: 'ВСПОМНИ ОТВЕТ' },
+            'recall': { icon: 'quiz', label: 'ВСПОМНИТЕ ОТВЕТ' },
             'relation': { icon: 'hub', label: 'СВЯЗЬ ТЕМ' },
             'check': { icon: 'school', label: 'ВОПРОС ИЗ УРОКА' },
             'contrast_pair': { icon: 'compare_arrows', label: 'КОНТРАСТНАЯ ПАРА' },
             'slot_filling': { icon: 'edit_note', label: 'ЗАПОЛНЕНИЕ ПРОПУСКА' },
             'conceptual': { icon: 'quiz', label: 'ТЕСТОВЫЙ ВОПРОС' },
             'taxonomy': { icon: 'account_tree', label: 'КЛАССИФИКАЦИЯ' },
-            'open_recall': { icon: 'edit_note', label: 'ВПИШИ ОТВЕТ' }
+            'open_recall': { icon: 'edit_note', label: 'ВПИШИТЕ ОТВЕТ' }
         };
         const cfg = typeConfigs[item.type] || { icon: 'quiz', label: 'ПРАКТИЧЕСКИЙ ТЕСТ' };
         typeBadge.innerHTML = `<span class="material-symbols-outlined text-[13px]">${cfg.icon}</span><span>${cfg.label}</span>`;
@@ -10365,7 +10365,7 @@ function renderPracticeQuestion() {
 
     // Кот объявляет задание; на первом — напоминает, что ошибаться здесь нормально
     const isOpenItem = !item.options || item.options.length === 0;
-    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напиши ответ своими словами, вариантов не будет.' : 'Выбери верный вариант.');
+    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напишите ответ своими словами, вариантов не будет.' : 'Выберите верный вариант.');
     practiceCat('think', practiceCurrentIndex === 0 && !isRetrySession
         ? `Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально. ${catLine}`
         : (isRetrySession ? `Работа над ошибками. ${catLine}` : catLine));
@@ -10588,15 +10588,15 @@ function showPracticeFinish() {
     let finishEmo = 'happy';
     if (msgEl) {
         if (isRetrySession) {
-            msgEl.textContent = "Ошибки разобраны — теперь эти различия твои.";
+            msgEl.textContent = "Ошибки разобраны — теперь эти различия за вами.";
         } else if (percent >= 80) {
-            msgEl.textContent = "Отлично различаешь похожее. Мур!";
+            msgEl.textContent = "Отлично различаете похожее. Мур!";
             finishEmo = 'proud';
         } else if (percent >= 50) {
             msgEl.textContent = "Неплохо! Ошибки — это как раз то, что стоит разобрать ещё раз.";
             finishEmo = 'think';
         } else {
-            msgEl.textContent = "Пока путается — это нормально. Разбери ошибки, и в следующий раз будет легче.";
+            msgEl.textContent = "Пока путается — это нормально. Разберите ошибки, и в следующий раз будет легче.";
             finishEmo = 'confused';
         }
     }
@@ -11142,7 +11142,7 @@ function renderLessonCheck() {
         btn.onclick = () => answerLessonCheck(i);
         optionsEl.appendChild(btn);
     });
-    setLessonButtons('Ответь на вопрос', false, null);
+    setLessonButtons('Ответьте на вопрос', false, null);
 }
 
 function answerLessonCheck(choice) {
@@ -11263,7 +11263,7 @@ window.openFactSheet = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки конспекта:', e);
-        alert('Не удалось загрузить конспект. Проверь связь.');
+        alert('Не удалось загрузить конспект. Проверьте связь.');
         return;
     }
     if (!(data.facts || []).length) {
@@ -11398,7 +11398,7 @@ window.openLesson = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки урока:', e);
-        alert('Не удалось загрузить урок. Проверь связь.');
+        alert('Не удалось загрузить урок. Проверьте связь.');
         return;
     }
     if (!data.lesson || !(data.lesson.screens || []).length) {
@@ -11437,7 +11437,7 @@ window.openLesson = async function(nodeId) {
         nodeName: data.node.name,
         subject: data.subject || (typeof currentKgSubject !== 'undefined' ? currentKgSubject : ''),
         delivery: data.delivery || { variant: 'instant', typing: false },
-        learnerContext: data.learner_context || { asked: true },
+        learnerContext: data.from_deck ? { asked: true } : (data.learner_context || { asked: true }),
         analogyCheck: !!data.analogy_check,
         attempts: {},
         marks: {},
@@ -12254,7 +12254,7 @@ function renderPretestFeedback() {
     const why = String(item.why || '').trim();
     let lead;
     if (item.kind === 'number') {
-        lead = `Твоя оценка — ${pretestFormatNumber(pt.choice)}, на деле — ${pretestFormatNumber(Number(item.answer))}${item.unit ? ' ' + item.unit : ''}.`;
+        lead = `Ваша оценка — ${pretestFormatNumber(pt.choice)}, на деле — ${pretestFormatNumber(Number(item.answer))}${item.unit ? ' ' + item.unit : ''}.`;
     } else if (item.kind === 'order') {
         lead = pt.correct ? 'Порядок верный.' : 'Верный порядок — под пунктами.';
     } else {
@@ -12488,7 +12488,7 @@ async function fetchPathStep(done) {
 
 pathRun.start = async function(subject, opts = {}) {
     if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
+        alert('Сначала выберите предмет.');
         return;
     }
     triggerHaptic('medium');
@@ -12694,7 +12694,7 @@ pathRun.finish = function(result) {
             secondaryLabel = 'Хватит на сегодня';
             pathRun.onDoneGo = () => pathRun.start(subject, { scope: 'topic', extra: true });
         } else {
-            say = 'Новых тем пока нет: следующие откроются, когда освоишь пройденные в повторениях.';
+            say = 'Новых тем пока нет: следующие откроются, когда освоите пройденные в повторениях.';
         }
         setPathRunView({ say, emo: result.reason === 'topic_done' ? 'proud' : 'sleepy', goLabel, secondaryLabel });
         return;
@@ -12716,7 +12716,7 @@ pathRun.finish = function(result) {
     const reasonText = {
         reviews_left: 'Остальные повторения лучше оставить на потом — короткие подходы работают лучше марафона.',
         limit: 'Норма новых тем на сегодня закрыта — мозгу нужно время, чтобы всё улеглось.',
-        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляни завтра.'
+        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляните завтра.'
     }[result.reason] || '';
     const nextUp = result.next_up ? ` Дальше по пути: «${result.next_up}».` : '';
     const canExtra = result.reason === 'limit' && result.next_up;
@@ -12806,7 +12806,7 @@ function renderStarterExam(exam) {
     if (!el || !text) return;
     el.classList.toggle('starter-exam-on', !!exam.active);
     if (!exam.active) {
-        text.textContent = 'Готовишься к экзамену? Загрузи билеты';
+        text.textContent = 'Готовитесь к экзамену или зачёту? Загрузите вопросы';
     } else if (exam.status === 'matching') {
         text.textContent = 'Разбираю билеты…';
     } else if (exam.status === 'failed') {
@@ -12850,7 +12850,7 @@ window.switchToPrioritySubject = function() {
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
 
-const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузи учебник, конспект или лекцию — '
+const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузите учебник, конспект или лекцию — '
     + 'разложу материал на темы, уроки и карточки и составлю план по дням. Потом можно добавить билеты.';
 
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
@@ -12939,7 +12939,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         }
         // Приветствие — только когда список точно загружен и пуст: при сбое сети старому пользователю его не показываем
         if (attempt < 3) setTimeout(() => refreshPathRunButton(attempt + 1), 700);
-        else renderStarter({ say: 'Выбери предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
+        else renderStarter({ say: 'Выберите предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
         return;
     }
     try {
@@ -12959,7 +12959,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
             if (deck && !deck.total) {
                 starterPreview = { subject, step, scope, at: Date.now(), action: 'upload' };
                 renderStarter({
-                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавь учебник, конспект или лекцию — разложу на темы и карточки.`,
+                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавьте учебник, конспект или лекцию — разложу на темы и карточки.`,
                     emo: 'talk', goLabel: 'Добавить материал'
                 });
                 return;
@@ -13027,9 +13027,9 @@ const DAY_RHYTHMS_BY_MOOD = {
     hard: [{ every: 44, count: 3, kind: 'sprinkle' }]
 };
 const DAY_LINES = {
-    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь тобой — правда.', 'Чисто сработано. Память скажет спасибо.'],
+    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь вами — правда.', 'Чисто сработано. Память скажет спасибо.'],
     good: ['Хороший день. Что шаталось — завтра повторим.', 'Шаг за шагом — так и учатся. Мур.', 'Норма закрыта. Теперь можно отдыхать с чистой совестью.'],
-    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — ты здесь и не бросаешь.']
+    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — вы здесь и не бросаете.']
 };
 
 // Настроение по итогам дня: точность важнее числа карточек, но по трём ответам выводов не делаем
@@ -13045,7 +13045,7 @@ function daySayText(mood, t) {
     const pool = DAY_LINES[mood] || DAY_LINES.good;
     let line = pool[Math.floor(Math.random() * pool.length)];
     const streak = t.streak || 0;
-    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломай цепочку.`;
+    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломайте цепочку.`;
     return line;
 }
 
@@ -14668,7 +14668,7 @@ function renderDeckPreview(file, p, box) {
     box.innerHTML = '';
     const lines = [`${p.title}: ${deckTopics(p.topics)}, ${deckCards(p.cards)}`];
     if (p.cards_with_options < p.cards) lines.push('Без вариантов ответа карточки пойдут в режиме «показать ответ и оценить себя».');
-    if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, прогресс по карточкам обнулится.');
+    if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, а прогресс по совпадающим карточкам и пройденным урокам сохранится.');
     box.appendChild(oqEl('div', { class: 'text-[11px] text-neutral-900 dark:text-neutral-100 whitespace-pre-line', text: lines.join('\n') }));
     (p.first_cards || []).forEach(c => box.appendChild(oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${c.q} → ${c.a}` })));
     if (p.problems_total) {
@@ -14754,7 +14754,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         try {
             res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, opts);
         } catch (netErr) {
-            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене и обнулит прогресс)
+            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене)
             const loaded = await readyDeckAlreadyLoaded(d);
             if (!loaded) throw netErr;
             showToast('Колода уже загружена. Нажмите «Начать».', 'success');
@@ -14763,7 +14763,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         }
         const data = await res.json().catch(() => ({}));
         if (res.status === 409 && !replace) {
-            if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по её карточкам обнулится.')) {
+            if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по совпадающим карточкам и пройденным урокам сохранится; новые карточки начнутся с нуля, убранные из колоды удалятся.')) {
                 btn.disabled = false;
                 btn.textContent = label;
                 return importReadyDeck(d, examDate, btn, true);

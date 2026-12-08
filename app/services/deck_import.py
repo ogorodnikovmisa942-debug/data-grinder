@@ -21,9 +21,9 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.timeutil import get_user_timezone, local_now
-from app.database.models import KnowledgeNode
+from app.database.models import Card, KnowledgeNode, NodeProgress, ReviewLog, Source
 from app.services.exam_prep import create_ready_plan
-from app.services.knowledge_path import find_duplicate_source, normalize_subject, save_learning_path
+from app.services.knowledge_path import DECK_SOURCE_KIND, INTRO_KEY, find_duplicate_source, normalize_subject, save_learning_path
 
 DECK_FORMAT = "data-grinder-deck"
 DECKS_DIR = Path(__file__).resolve().parents[2] / "data" / "decks"
@@ -37,10 +37,10 @@ class DeckError(ValueError):
 
 
 class DeckAlreadyImported(DeckError):
-    """Колода уже загружена этому пользователю (повторная загрузка заменила бы прогресс — только по явному запросу)."""
+    """Колода уже загружена этому пользователю (повторная загрузка — только по явному запросу)."""
 
     def __init__(self, source_id: int):
-        super().__init__("Эта колода уже загружена. Чтобы загрузить заново (прогресс по ней обнулится), выберите замену.")
+        super().__init__("Эта колода уже загружена. Чтобы загрузить заново (прогресс сохранится), выберите замену.")
         self.source_id = source_id
 
 
@@ -214,13 +214,96 @@ def deck_meta(deck: dict, ticket_ns: set[int]) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Перенос прогресса при повторной загрузке
+# ---------------------------------------------------------------------------
+
+CARD_PROGRESS_FIELDS = ("difficulty", "stability", "state", "last_review", "next_review", "lapses")
+CARD_MARK_FIELDS = ("is_anchored", "mnemonic", "has_seen_intro", "intro_phase", "marks", "lesson_flag", "is_suspended",
+                    "user_analogy", "hypercorrection")
+_NORM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def norm_text(text: str | None) -> str:
+    """Вопрос карточки без регистра, пробелов и знаков препинания: по нему находим «ту же» карточку в новой версии колоды."""
+    return _NORM_RE.sub(" ", (text or "").lower().replace("ё", "е")).strip()
+
+
+async def snapshot_progress(db, user_id: str, subject: str, source_id: int) -> dict:
+    """Что пользователь успел сделать в прежней загрузке колоды: карточки (по тексту вопроса, с историей повторений),
+    пройденные уроки (по названию темы) и вводный урок курса. Снимок берём ДО замены, потому что замена удаляет старые строки."""
+    cards: dict[str, list[dict]] = {}
+    rows = (await db.execute(select(Card).where(Card.user_id == user_id, Card.source_id == source_id)
+                             .order_by(Card.id))).scalars().all()
+    log_cols = [c.name for c in ReviewLog.__table__.columns if c.name not in ("id", "card_id")]
+    for c in rows:
+        logs = (await db.execute(select(ReviewLog).where(ReviewLog.card_id == c.id).order_by(ReviewLog.id))).scalars().all()
+        cards.setdefault(norm_text(c.text), []).append({
+            **{f: getattr(c, f) for f in CARD_PROGRESS_FIELDS + CARD_MARK_FIELDS},
+            "logs": [{f: getattr(lg, f) for f in log_cols} for lg in logs],
+        })
+    lessons: dict[str, dict] = {}
+    node_rows = (await db.execute(
+        select(KnowledgeNode.id, KnowledgeNode.name, KnowledgeNode.node_key).where(
+            KnowledgeNode.user_id == user_id,
+            (KnowledgeNode.source_id == source_id) | (KnowledgeNode.node_key == INTRO_KEY),
+            KnowledgeNode.subject == subject)
+    )).all()
+    for node_id, name, key in node_rows:
+        pr = (await db.execute(select(NodeProgress).where(NodeProgress.user_id == user_id, NodeProgress.node_id == node_id)
+                               )).scalar_one_or_none()
+        if pr:
+            lessons["\0intro" if key == INTRO_KEY else name] = {
+                "lesson_done": pr.lesson_done, "checkpoint_score": pr.checkpoint_score, "lesson_done_at": pr.lesson_done_at}
+    return {"cards": cards, "lessons": lessons}
+
+
+async def restore_progress(db, user_id: str, source_id: int, snap: dict) -> dict:
+    """Переносит снимок на заново созданные карточки и темы той же колоды. Новые карточки остаются «чистыми»,
+    пропавшие из новой версии — не возвращаются."""
+    kept = reset = 0
+    new_cards = (await db.execute(select(Card).where(Card.user_id == user_id, Card.source_id == source_id)
+                                  .order_by(Card.id))).scalars().all()
+    for c in new_cards:
+        queue = snap["cards"].get(norm_text(c.text))
+        if not queue:
+            reset += 1
+            continue
+        old = queue.pop(0)
+        if old["logs"] or old["last_review"] is not None or old["state"]:
+            for f in CARD_PROGRESS_FIELDS:
+                setattr(c, f, old[f])
+        for f in CARD_MARK_FIELDS:
+            if old[f] not in (None, False, 0):
+                setattr(c, f, old[f])
+        for lg in old["logs"]:
+            db.add(ReviewLog(card_id=c.id, **lg))
+        kept += 1
+    lessons = 0
+    nodes = (await db.execute(select(KnowledgeNode).where(
+        KnowledgeNode.user_id == user_id, (KnowledgeNode.source_id == source_id) | (KnowledgeNode.node_key == INTRO_KEY)))).scalars().all()
+    for n in nodes:
+        pr = snap["lessons"].get("\0intro" if n.node_key == INTRO_KEY else n.name)
+        if not pr:
+            continue
+        have = (await db.execute(select(NodeProgress).where(NodeProgress.user_id == user_id, NodeProgress.node_id == n.id)
+                                 )).scalar_one_or_none()
+        if not have:
+            db.add(NodeProgress(user_id=user_id, node_id=n.id, **pr))
+            lessons += 1
+    await db.flush()
+    return {"kept": kept, "new": reset, "removed": sum(len(q) for q in snap["cards"].values()), "lessons": lessons}
+
+
+# ---------------------------------------------------------------------------
 # Импорт
 # ---------------------------------------------------------------------------
 
 async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = None, replace: bool = False,
                       with_exam: bool = True) -> dict:
     """Загружает колоду пользователю: темы, уроки, карточки и (with_exam) готовый план экзамена. Коммитит сам.
-    Повторная загрузка той же колоды — только с replace=True: прежняя загрузка (и прогресс по её карточкам) заменяется."""
+    Повторная загрузка той же колоды — только с replace=True: колода заменяется новой версией, а прогресс сохраняется:
+    карточки с тем же вопросом сохраняют память (FSRS), историю повторений и отметки, пройденные уроки тем с тем же
+    названием остаются пройденными; новые карточки начинаются с нуля, пропавшие из колоды — удаляются."""
     check_deck(deck)
     subject = normalize_subject(deck["subject"])
     fingerprint = deck_fingerprint(deck)
@@ -228,10 +311,13 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
     if existing and not replace:
         raise DeckAlreadyImported(existing.id)
 
+    snap = await snapshot_progress(db, user_id, subject, existing.id) if existing else None
     info = await save_learning_path(
         db, user_id, subject, deck_to_path_result(deck), source_name=deck.get("title") or deck["subject"],
         text_hash=fingerprint, chars=0, cost_usd=0.0, replace_source_id=existing.id if existing else None,
     )
+    (await db.get(Source, info["source_id"])).kind = DECK_SOURCE_KIND      # по этому признаку урок знает, что курс из колоды
+    carried = await restore_progress(db, user_id, info["source_id"], snap) if snap else None
     rows = (await db.execute(
         select(KnowledgeNode.id, KnowledgeNode.name).where(KnowledgeNode.source_id == info["source_id"])
     )).all()
@@ -239,7 +325,7 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
 
     result = {
         "status": "success", "subject": subject, "title": deck.get("title"), "source_id": info["source_id"],
-        "nodes": info["nodes"], "cards": info["cards"], "replaced": bool(existing), "plan_id": None, "tickets": 0,
+        "nodes": info["nodes"], "cards": info["cards"], "replaced": bool(existing), "carried": carried, "plan_id": None, "tickets": 0,
         "exam_date": None,
     }
     if with_exam:

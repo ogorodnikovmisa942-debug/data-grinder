@@ -9,7 +9,7 @@
     python scripts/import_deck.py --list
     python scripts/import_deck.py --user 123456789 --deck sudoustroystvo_2026
     python scripts/import_deck.py --user 123456789 --file data/decks/sudoustroystvo_2026.json --exam-date 2026-12-15
-    python scripts/import_deck.py --user 123456789 --deck sudoustroystvo_2026 --replace   # загрузить заново (прогресс по колоде обнулится)
+    python scripts/import_deck.py --user 123456789 --deck sudoustroystvo_2026 --replace   # загрузить заново (прогресс по совпадающим карточкам сохранится)
 """
 import argparse
 import asyncio
@@ -35,7 +35,7 @@ def parse_args(argv=None):
     src.add_argument("--file", help="путь к JSON-файлу колоды")
     p.add_argument("--exam-date", type=date.fromisoformat, help="дата экзамена ГГГГ-ММ-ДД (по умолчанию: сегодня + срок из колоды)")
     p.add_argument("--no-exam", action="store_true", help="не создавать план экзамена")
-    p.add_argument("--replace", action="store_true", help="колода уже загружена: заменить (прогресс по её карточкам обнулится)")
+    p.add_argument("--replace", action="store_true", help="колода уже загружена: заменить (прогресс по совпадающим карточкам сохранится)")
     p.add_argument("--list", action="store_true", help="показать доступные колоды")
     return p.parse_args(argv)
 

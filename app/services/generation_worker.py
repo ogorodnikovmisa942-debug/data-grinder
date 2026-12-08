@@ -207,7 +207,7 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
             await send_worker_telegram_push(
                 job_data["telegram_id"],
                 f"Путь знаний «<b>{html.escape(stats['title'])}</b>» готов: "
-                f"{stats['nodes']} тем, {stats['cards']} карточек.\nНачни с основ."
+                f"{stats['nodes']} тем, {stats['cards']} карточек.\nНачните с основ."
                 + "".join(f"\n⚠️ {html.escape(n)}." for n in notes),
                 reply_markup=markup,
             )

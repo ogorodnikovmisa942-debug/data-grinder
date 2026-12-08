@@ -24,6 +24,7 @@ from app.database.models import (
     Card, Phrase, ReviewLog, KnowledgeNode, NodeProgress, ExamPlan, ExamTicket, PracticeSessionLog, utc_now,
 )
 from app.services.open_answer import points_from_bullets, derive_key_points
+from app.services.ticket_nodes import distinct_topic_names
 from app.services.marks import MARKS, MARK_FLASH, MARK_STAR, ticket_marks, set_mark
 from app.services.blur_markup import strip_blur_markup
 from app.services.question_deck import is_question_deck
@@ -541,7 +542,7 @@ async def exam_overview(db, user_id: str, subject: str) -> dict:
         items.append({
             "id": t.id, "n": t.order_idx, "question": t.question, "status": t.status,
             "flash": ticket_flash(t), "marks": ticket_marks(t), "changes": list(t.changes or []), "today": t.order_idx in today_ns,
-            "nodes": [names[i] for i in (t.node_ids or []) if i in names],
+            "nodes": distinct_topic_names(t.question, [names[i] for i in (t.node_ids or []) if i in names]),
             "ready": _ticket_ready(t, ctx["studied"]),
             "answered": bool(card and card.state != 0),
             "strong": bool(card and card.state == 2),
@@ -779,7 +780,7 @@ async def ticket_detail(db, user_id: str, ticket_id: int) -> dict:
     points = [{"text": p.get("text"), "variants": p.get("variants") or []} for p in (card.key_points or [])] if card else []
     return {
         "id": ticket.id, "n": ticket.order_idx, "question": ticket.question, "status": ticket.status,
-        "nodes": [names[i] for i in (ticket.node_ids or []) if i in names],
+        "nodes": distinct_topic_names(ticket.question, [names[i] for i in (ticket.node_ids or []) if i in names]),
         "node_ids": list(ticket.node_ids or []),
         "points": points, "reference": strip_blur_markup(card.translation) if card else (ticket.user_answer or None),
         "changes": [by_id[c] for c in (ticket.changes or []) if c in by_id], "flash": ticket_flash(ticket),
