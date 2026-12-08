@@ -379,7 +379,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                 difficulty=DIFFICULTY_BY_TIER.get(c.get("initial_difficulty_tier"), 5.5),
                 stability=1.0,
                 state=0,
-                content_type="text",
+                content_type=c.get("content_type") or "text",
                 organ_slug=node_rows[n["key"]].node_key,
                 layer=c.get("layer", 1),
                 topological_rank=rank,
@@ -387,6 +387,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                 source_id=source.id,
                 answer_type=c.get("answer_type"),
                 distractors=c.get("distractors"),
+                key_points=c.get("key_points") or None,   # тезисы для проверки письменного ответа (готовые колоды)
                 next_review=now,
             ))
             cards_created += 1
