@@ -472,28 +472,42 @@ def _clean_cut(text: str, a: int, b: int) -> str:
     return re.sub(r"\s+", " ", join_wrapped(text[a:b])).strip()
 
 
+def _answer_key(text: str) -> tuple[str, frozenset[str]]:
+    """Нормализованный ответ целиком (с цифрами) и набор чисел в нём: у «18 лет» и «16 лет» основы слов совпадают, а ответы разные."""
+    return _fold(text), frozenset(re.findall(r"\d+", text or ""))
+
+
+def _same_answer(a: set[str], ka: tuple[str, frozenset[str]], b: set[str], kb: tuple[str, frozenset[str]]) -> bool:
+    if ka[1] != kb[1]:
+        return False
+    if not a or not b:                       # основ слов нет (ответ из цифр или коротких слов): сравниваем ответ как есть, пустое с пустым не равно
+        return bool(ka[0]) and ka[0] == kb[0]
+    return _jaccard(a, b) >= 0.7
+
+
 def dedupe_cards(cards_by_node: dict[str, list[dict]], order: list[str] | None = None) -> int:
     """Убирает повторы между узлами: одинаковый вопрос или почти одинаковые вопрос и ответ. Остаётся первая карточка
     (узлы обходятся в порядке `order`). Возвращает число удалённых."""
     seen_fronts: set[str] = set()
-    kept: list[tuple[set[str], set[str]]] = []
+    kept: list[tuple[set[str], set[str], tuple[str, frozenset[str]]]] = []
     removed = 0
     for key in (order or list(cards_by_node)):
         survivors = []
         for c in cards_by_node.get(key) or []:
             front = _fold(c["text"])
             q, a = set(stems(c["text"])), set(stems(c["translation"]))
+            ak = _answer_key(c["translation"])
             dup = front in seen_fronts
             if not dup and q:
-                for kq, ka in kept:
-                    if _jaccard(q, kq) >= 0.7 and _jaccard(a, ka) >= 0.7:
+                for kq, ka, kk in kept:
+                    if _jaccard(q, kq) >= 0.7 and _same_answer(a, ak, ka, kk):
                         dup = True
                         break
             if dup:
                 removed += 1
                 continue
             seen_fronts.add(front)
-            kept.append((q, a))
+            kept.append((q, a, ak))
             survivors.append(c)
         if key in cards_by_node:
             cards_by_node[key] = survivors
@@ -504,14 +518,15 @@ def dedupe_against(cards_by_node: dict[str, list[dict]], existing_qa: list[tuple
     """Убирает карточки нового материала, которые повторяют уже имеющиеся в курсе (вопрос и ответ почти те же слова, как в dedupe_cards).
     existing_qa — [(вопрос, ответ)] карточек других материалов. Порог тот же, что внутри материала: перефразированный повтор он не ловит.
     Возвращает число удалённых."""
-    have = [(set(stems(q)), set(stems(a))) for q, a in existing_qa]
-    have = [(q, a) for q, a in have if q]
+    have = [(set(stems(q)), set(stems(a)), _answer_key(a)) for q, a in existing_qa]
+    have = [h for h in have if h[0]]
     removed = 0
     for key, lst in cards_by_node.items():
         survivors = []
         for c in lst:
             q, a = set(stems(c["text"])), set(stems(c["translation"]))
-            if q and any(_jaccard(q, hq) >= 0.7 and _jaccard(a, ha) >= 0.7 for hq, ha in have):
+            ak = _answer_key(c["translation"])
+            if q and any(_jaccard(q, hq) >= 0.7 and _same_answer(a, ak, ha, hk) for hq, ha, hk in have):
                 removed += 1
                 continue
             survivors.append(c)

@@ -45,7 +45,6 @@ def is_structurally_invalid_card(card: dict) -> tuple[bool, str]:
 
     # 2. Тавтологии и смысловое эхо (когда ответ почти целиком состоит из слов, уже упомянутых в вопросе)
     stop_words = {
-        "орган", "органы", "органов", "органам", "органами", "дело", "дела", "государство", "государства",
         "является", "относятся", "относится", "входит", "входят", "группе", "какой", "какому", "какая", "какие", "каком",
         "это", "для", "при", "том", "что", "как", "чем", "кто", "где", "куда", "откуда", "зачем", "почему",
         "его", "ее", "их", "свой", "своей", "своих", "этом", "этой", "этих", "всех", "все", "всей"
@@ -54,8 +53,8 @@ def is_structurally_invalid_card(card: dict) -> tuple[bool, str]:
     # Число в ответе («Две функции», «Три направления», «5 лет») — это и есть информация, даже если остальные слова повторяют вопрос
     has_number = bool(re.search(r"\d", back_lower)) or bool(_NUMERAL_WORD.search(back_lower))
     if back_words and not has_number:
-        back_stems = [w[:6] for w in back_words]
-        front_stems = {w[:6] for w in re.findall(r'[a-zA-Zа-яА-Я0-9]{2,}', front_lower)}
+        back_stems = [w[:5] for w in back_words]
+        front_stems = {w[:5] for w in re.findall(r'[a-zA-Zа-яА-Я0-9]{2,}', front_lower)}
         overlap_count = sum(1 for s in back_stems if s in front_stems)
         # Если ответ короткий и все значащие основы в вопросе, ЛИБО длинный и >= 75% слов в вопросе:
         if (len(back_stems) <= 3 and overlap_count == len(back_stems)) or (len(back_stems) >= 4 and (overlap_count / len(back_stems)) >= 0.75):
@@ -73,7 +72,7 @@ def semantic_normalize_front(text: str) -> str:
     stop_words = {
         "чем", "как", "какой", "какая", "какие", "каком", "каков", "что", "где", "куда",
         "кто", "когда", "почему", "зачем", "отличается", "отличие", "принципиально",
-        "судебном", "процессе", "процесс", "суде", "деле", "случае", "согласно", "соответствии",
+        "случае", "согласно", "соответствии",
         "рамках", "сферы", "точки", "зрения", "какова", "заключается", "ключевое", "ключевой",
         "различие", "различия", "разграничение", "основное", "основной", "между", "суть",
         "понятие", "обозначает", "представляет", "собой", "называют", "называется", "определяется"
@@ -99,7 +98,7 @@ def strip_secondary_spoilers(front: str, back: str, secondary: str) -> str:
         return clean_sec
 
     def extract_stems(text_val: str) -> set[str]:
-        stop_stems = {"суд", "дел", "прав", "закон", "орган", "норм", "стат", "кодекс", "област", "виды", "вид", "form", "part", "case", "rule", "type"}
+        stop_stems = {"област", "виды", "вид", "form", "part", "case", "rule", "type"}
         stems = set()
         for w in re.findall(r'[a-zA-Zа-яА-Я0-9]{4,}', text_val.lower()):
             s = re.sub(r'(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ых|их|ым|им|ом|ем|ами|ями|ях|ах|ов|ев|ей|ам|ям|а|я|у|ю|е|о|ы|и|ь|ing|ed|es|s)$', '', w)
@@ -117,7 +116,7 @@ def strip_secondary_spoilers(front: str, back: str, secondary: str) -> str:
         is_spoiler = bool(part_stems & back_stems)
         if not is_spoiler and is_concept_def:
             is_spoiler = any(s in clean_back.lower() for s in part_stems if len(s) >= 4)
-        if not is_spoiler and re.search(r'\b(?:срок|дней|суток|месяц|кгб|комитет|надзор|отмена|запрещен|противопоказан)\b', part_lower):
+        if not is_spoiler and re.search(r'\b(?:срок|дней|суток|месяц|отмена|запрещен|противопоказан)\b', part_lower):
             is_spoiler = any(w in clean_back.lower() for w in part_lower.split())
         if not is_spoiler:
             safe_parts.append(part)

@@ -19,7 +19,7 @@ TASK
 
 OUTPUT: strictly one raw MINIFIED JSON object, no markdown:
 {"score": 0-100, "covered": ["reference point words copied from the list", ...], "partial": ["..."], "missed": ["..."], "wrong": ["what the student said wrongly and how it should be"], "advice": "1-2 sentences: what to repeat first"}
-"score" is the share of the reference weight that is covered (partial counts half). Keep "covered", "partial" and "missed" to the exact wording of the reference points."""
+"score" is the share of the reference points that is covered (partial counts half). Keep "covered", "partial" and "missed" to the exact wording of the reference points."""
 
 
 def build_judge_task(question: str, points: list[str], answer: str) -> str:

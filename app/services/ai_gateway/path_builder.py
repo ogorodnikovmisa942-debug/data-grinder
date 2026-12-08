@@ -166,7 +166,12 @@ def _get_call_deepseek():
     return client.call_deepseek
 
 
+_TRANSLIT = dict(zip("абвгдезийклмнопрстуфыэ", "abvgdezijklmnoprstufye"), ж="zh", х="kh", ц="ts", ч="ch", ш="sh", щ="shch", ю="yu", я="ya",
+                    ё="e", ъ="", ь="")
+
+
 def _slug(value: str) -> str:
+    value = "".join(_TRANSLIT.get(c, c) for c in str(value or "").lower())      # кириллический ключ не должен теряться
     s = re.sub(r"[^a-z0-9_]+", "_", str(value or "").strip().lower())
     return re.sub(r"_+", "_", s).strip("_")[:64]
 
@@ -397,17 +402,36 @@ def _normalize_lesson(raw, valid_keys: set[str], max_screens: int = 10) -> dict 
 # Вопрос не должен ссылаться на текст: на карточке в приложении текста перед глазами нет
 _TEXT_REF_CLAUSE = re.compile(
     r"\s*,?\s*(?:согласно|по)\s+(?:тексту|учебнику|источнику|главе|материалу|параграфу|определению\s+из\s+(?:главы|текста|учебника))\s*,?", re.IGNORECASE)
+_TEXT_REF_DEMO = r"(?:этом|данном|нашем|приведённом|приведенном|предложенном|загруженном|указанном|рассматриваемом)"
 _TEXT_REF_LEFT = re.compile(
-    r"(?:в|из|по)\s+(?:этом\s+|данном\s+)?(?:тексте|учебнике|главе|параграфе|источнике|материале|разделе)\b"
-    r"|(?:отмечает|указывает|говорит|пишет|утверждает|называет)\s+(?:автор|источник|текст|учебник)\b|\bавтор\s+(?:текста|учебника)\b"
+    rf"\b(?:в|из|по)\s+{_TEXT_REF_DEMO}\s+(?:тексте|учебнике|материале|параграфе|разделе|главе|источнике)\b"
+    r"|\b(?:в|из)\s+(?:тексте|учебнике)\b"
+    r"|\b(?:отмечает|указывает|говорит|пишет|утверждает|называет)\s+(?:автор|источник|текст|учебник)\b|\bавтор\s+(?:текста|учебника)\b"
     r"|according to the (?:text|source|chapter)", re.IGNORECASE)
+# «в главе 3» без названия документа далее: ссылка на структуру загруженной книги
+_TEXT_REF_NUMBERED = re.compile(
+    r"\b(?:в|из|по)\s+(?:главе|параграфе|разделе)\s+(\d+(?:\.\d+)*)\b(?P<tail>[^?]*)", re.IGNORECASE)
+_DOC_NAME_AFTER = re.compile(r"\b(?:рф|гк|гпк|ук|упк|нк|тк|ск|апк|коап)\b|ст\.|\bстать|кодекс|закон|конституци", re.IGNORECASE)
+
+
+def _refers_to_text(question: str) -> bool:
+    if _TEXT_REF_LEFT.search(question):
+        return True
+    for m in _TEXT_REF_NUMBERED.finditer(question):
+        tail = m.group("tail")
+        rest = tail.lstrip()
+        # Название документа сразу после номера (с заглавной буквы), «ст.», аббревиатура кодекса или слово «кодекс/закон/Конституция»
+        if re.match(r"[А-ЯЁA-Z]", rest) or _DOC_NAME_AFTER.search(rest[:30]):
+            continue
+        return True
+    return False
 
 
 def strip_text_reference(question: str) -> tuple[str, bool]:
     """Вырезает оговорку «…, согласно тексту,…». Возвращает (вопрос, осталась ли ссылка на текст)."""
     cleaned = _TEXT_REF_CLAUSE.sub(" ", question)
     cleaned = re.sub(r"\s+([?,.])", r"\1", re.sub(r"\s{2,}", " ", cleaned)).strip()
-    return cleaned, bool(_TEXT_REF_LEFT.search(cleaned))
+    return cleaned, _refers_to_text(cleaned)
 
 
 LAYER_DIFFICULTY = {0: "easy", 1: "medium", 2: "hard"}
