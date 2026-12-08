@@ -18,7 +18,7 @@ import re
 import time
 
 from .pretest_prompts import PRETEST_SYSTEM_PROMPT, build_misconceptions_task, build_pretest_task
-from .pretest_quality import validate_pretest_item
+from .pretest_quality import needs_options, validate_pretest_item
 
 PRETEST_ENABLED = os.getenv("PATH_PRETEST", "1").lower() in ("1", "true", "yes")
 MISCONCEPTIONS_ENABLED = os.getenv("PATH_PRETEST_MISCONCEPTIONS", "1").lower() in ("1", "true", "yes")
@@ -79,7 +79,8 @@ def normalize_pretest_item(raw, cards: list[dict] | None = None) -> tuple[dict |
     why = re.sub(r"\s+", " ", str(raw.get("why") or "")).strip()
     if kind not in VALID_KINDS:
         return None, ["неизвестный вид вопроса"]
-    item: dict = {"id": question_id(kind, q), "kind": kind, "q": q, "why": why, "cards": _card_fronts(raw.get("cards"), cards or [])}
+    item: dict = {"id": question_id(kind, q), "kind": kind, "q": q, "why": why, "cards": _card_fronts(raw.get("cards"), cards or []),
+            "needs_options": needs_options(q)}
     rng = random.Random(item["id"])          # детерминированно: повторная нормализация даёт тот же порядок
     if kind == "choice":
         options = [re.sub(r"\s+", " ", str(o)).strip() for o in (raw.get("options") or []) if str(o).strip()]

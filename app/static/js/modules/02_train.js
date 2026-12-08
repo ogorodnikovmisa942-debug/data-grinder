@@ -953,7 +953,7 @@ window.teleportCurrentCardToGraph = function() {
             target = nodes.find(n => String(n.id) === String(card.organ_slug));
         }
         if (!target && card.translation) {
-            const tLower = card.translation.toLowerCase().trim();
+            const tLower = window.stripBlurMarkup(card.translation).toLowerCase().trim();
             target = nodes.find(n => n.name && n.name.toLowerCase().trim() === tLower);
             if (!target) {
                 target = nodes.find(n => n.name && (tLower.includes(n.name.toLowerCase()) || n.name.toLowerCase().includes(tLower)));
@@ -1388,26 +1388,29 @@ window.rejectCurrentCard = async function(cardId) {
 
 function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
     const domain = window.detectCardDomain(card);
-    const maskSecondary = opts.masked === true;
+    const masked = opts.masked === true;
     const secRaw = (card.secondary_text && card.secondary_text !== '---') ? card.secondary_text.trim() : '';
-    const chipsHTML = secRaw ? window.renderPartialBlurChipsHTML(secRaw, domain, { masked: maskSecondary }) : '';
+    // Норма и прочие подсказки — открыты: прячутся только ключевые слова определения
+    const chipsHTML = secRaw ? window.renderPartialBlurChipsHTML(secRaw, domain, { masked: false }) : '';
     const example = (card.example && card.example !== '---') ? card.example.trim() : '';
     const canSpeakEx = example && window.isSpeakable(example, card);
     const scopeId = 'card-intro-body';
+    const def = masked ? window.renderDefinitionHTML(card, { masked: true }) : { html: escapeHTML(window.stripBlurMarkup(card.translation || '')), count: 0 };
+    const exampleHTML = example ? window.renderExampleTokensHTML(example, card, { masked }) : '';
+    const hasTokens = def.count > 0 || exampleHTML.includes('blur-token');
     return `
         <div class="intro-answer animate-fade-in">
             <span class="intro-answer-label">${escapeHTML(domain.labels.main)}</span>
-            <div class="intro-answer-text">${escapeHTML(card.translation || '')}</div>
+            <div class="intro-answer-text">${def.html}</div>
+            ${masked && hasTokens ? `
+                <div class="blur-def-actions" data-no-swipe>
+                    <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('${scopeId}', this);" class="blur-action-btn" title="Открыть или скрыть слова">Открыть все</button>
+                </div>` : ''}
             ${chipsHTML ? `
                 <div id="intro-sec-box" data-blur-sec class="mt-2.5 pt-2 border-t border-neutral-200/70 dark:border-neutral-800">
-                    ${maskSecondary || !chipsHTML.includes('blur-chip-key') ? `
+                    ${!chipsHTML.includes('blur-chip-key') ? `
                     <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
                         <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(domain.labels.sec)}</span>
-                        ${maskSecondary ? `
-                        <div class="flex items-center gap-1" data-no-swipe>
-                            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardScaffold('intro-sec-box', this);" class="blur-action-btn" title="Подсказка: показать каркас">Каркас</button>
-                            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('${scopeId}', this);" class="blur-action-btn" title="Открыть или скрыть">Открыть</button>
-                        </div>` : ''}
                     </div>` : ''}
                     <div class="blur-chips-row" data-no-swipe>${chipsHTML}</div>
                 </div>
@@ -1419,7 +1422,7 @@ function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
                     <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(domain.labels.ex)}</span>
                     ${canSpeakEx ? `<button type="button" data-no-swipe onclick="event.stopPropagation(); window.replayCurrentExampleAudio();" class="blur-action-btn" aria-label="Озвучить пример"><span class="material-symbols-outlined" style="font-size:14px;">volume_up</span></button>` : ''}
                 </div>
-                <div class="text-xs text-neutral-700 dark:text-neutral-300 italic leading-relaxed break-words">${window.renderExampleTokensHTML(example, card, { masked: maskSecondary })}</div>
+                <div class="text-xs text-neutral-700 dark:text-neutral-300 italic leading-relaxed break-words">${exampleHTML}</div>
             </div>
         ` : ''}
         ${mnemonicFormatted ? `
@@ -1743,7 +1746,7 @@ function renderReviewCard(card) {
     let chapterName = (card.chapter || card.phrase_text || '').trim();
 
     const qLower = (card.text || '').toLowerCase();
-    const ansLower = (card.translation || '').toLowerCase();
+    const ansLower = window.stripBlurMarkup(card.translation || '').toLowerCase();
     const isDefQuery = /\b(какое понятие|какой термин|назовите понятие|назовите термин|что обозначает|what concept|what term|which term)\b/i.test(qLower);
 
     // Проверка названия главы на спойлер ответа на лицевой стороне
@@ -1880,11 +1883,11 @@ function renderReviewCard(card) {
             secContainer.classList.remove('blur-container-scaffold');
             if (scaffoldBtn) scaffoldBtn.classList.remove('is-active');
             if (revealBtn) {
-                revealBtn.textContent = 'Открыть';
+                revealBtn.textContent = 'Открыть все';
                 revealBtn.classList.remove('is-active');
             }
             if (hasSec) {
-                cardSecondaryText.innerHTML = window.renderPartialBlurChipsHTML(card.secondary_text, cardDomain, { masked: true });
+                cardSecondaryText.innerHTML = window.renderPartialBlurChipsHTML(card.secondary_text, cardDomain, { masked: false });
                 secContainer.classList.remove('hidden');
             } else {
                 cardSecondaryText.innerHTML = '';
@@ -1892,15 +1895,18 @@ function renderReviewCard(card) {
             }
         }
 
-        if (cardMainText) cardMainText.textContent = card.translation;
+        const defView = window.renderDefinitionHTML(card, { masked: true });
+        if (cardMainText) cardMainText.innerHTML = defView.html;
 
         const exampleContainer = document.getElementById('card-example-container');
         const exampleText = document.getElementById('card-example-text');
         const exampleSpeakBtn = document.getElementById('card-example-speak-btn');
         const hasEx = Boolean(card.example && card.example.trim() && card.example !== '---');
+        let hasBlurExample = false;
         if (exampleContainer && exampleText) {
             if (hasEx) {
                 exampleText.innerHTML = window.renderExampleTokensHTML(card.example, card, { masked: true });
+                hasBlurExample = exampleText.innerHTML.includes('blur-token');
                 exampleContainer.classList.remove('hidden');
                 if (exampleSpeakBtn) {
                     const canSpeakEx = window.isSpeakable(card.example, card);
@@ -1914,6 +1920,12 @@ function renderReviewCard(card) {
                 exampleContainer.classList.add('hidden');
                 if (exampleSpeakBtn) exampleSpeakBtn.classList.add('hidden');
             }
+        }
+
+        if (revealBtn) {
+            const showAll = defView.count > 0 || hasBlurExample;
+            revealBtn.classList.toggle('hidden', !showAll);
+            revealBtn.parentElement?.classList.toggle('hidden', !showAll);
         }
 
         renderCardUnderstanding(card);

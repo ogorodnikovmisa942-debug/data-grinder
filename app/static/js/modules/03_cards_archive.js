@@ -54,7 +54,7 @@ function cardSearchFields(c) {
     const m = c.mnemonic && typeof c.mnemonic === 'object' ? `${c.mnemonic.keyword || ''} ${c.mnemonic.verbal_cue || ''}` : (c.mnemonic || '');
     return {
         text: normalizeSearchText(formatClozePlain(c.text)),
-        translation: normalizeSearchText(c.translation),
+        translation: normalizeSearchText(window.stripBlurMarkup(c.translation)),
         secondary: normalizeSearchText(c.secondary_text),
         example: normalizeSearchText(c.example),
         mnemonic: normalizeSearchText(m)
@@ -175,7 +175,7 @@ function renderFilteredArchiveDOM() {
                 <input type="checkbox" class="card-checkbox hidden rounded-md border-neutral-300 dark:border-neutral-700 text-primary focus:ring-0" data-card-id="${c.id}" onchange="onCardCheckboxChange(event)">
                 <div class="archive-row-body">
                     <div class="archive-row-q">${highlightMatches(formatClozePlain(c.text), terms)}</div>
-                    <div class="archive-row-a">${highlightMatches(c.translation, terms)}</div>
+                    <div class="archive-row-a">${highlightMatches(window.stripBlurMarkup(c.translation), terms)}</div>
                     ${hitInExample ? `<div class="archive-hit-line">в примере: ${highlightMatches(c.example, terms)}</div>` : ''}
                 </div>
                 <span class="archive-row-state">${labels[c.state] || 'новая'}</span>
@@ -1840,7 +1840,7 @@ window.openCardView = function(cardId) {
             qEl.style.letterSpacing = '';
         }
     }
-    set('card-view-answer', highlightMatches(c.translation, terms));
+    set('card-view-answer', highlightMatches(window.stripBlurMarkup(c.translation), terms));
 
     const secClean = (c.secondary_text && c.secondary_text !== '---') ? c.secondary_text.trim() : '';
     if (secClean) {

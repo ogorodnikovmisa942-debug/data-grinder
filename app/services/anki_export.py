@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 
 import genanki
+from app.services.blur_markup import strip_blur_markup
 
 MODEL_ID = 1_607_392_319          # фиксированный: повторный импорт обновляет карточки, а не плодит новый тип записей
 CSS = """.card { font-family: -apple-system, Arial, sans-serif; font-size: 18px; text-align: left; color: #1c1b1b; background: #fff; }
@@ -44,7 +45,7 @@ def build_apkg(deck_name: str, cards: list[dict]) -> bytes:
         tags = [t for t in [(c.get("tag") or "").strip().replace(" ", "_")] if t]
         deck.add_note(genanki.Note(
             model=MODEL, guid=genanki.guid_for("data-grinder", c["id"]), tags=tags,
-            fields=[_html(c.get("text")), _html(c.get("secondary_text")), _html(c.get("translation")), _html(c.get("example"))],
+            fields=[_html(c.get("text")), _html(c.get("secondary_text")), _html(strip_blur_markup(c.get("translation"))), _html(c.get("example"))],
         ))
     fd, path = tempfile.mkstemp(suffix=".apkg")
     os.close(fd)
@@ -127,7 +128,7 @@ def read_apkg(contents: bytes) -> list[dict]:
         get = lambda i: _plain(parts[i]) if (i is not None and i < len(parts)) else ""
         front, back = get(fi), get(bi)
         if front and back and fi != bi:
-            cards.append({"text": front, "secondary_text": get(ci), "translation": back, "example": get(ei),
+            cards.append({"text": front, "secondary_text": get(ci), "translation": strip_blur_markup(back), "example": get(ei),
                           "initial_difficulty_tier": "medium", "mnemonic": None})
     if not cards:
         raise ApkgError("В колоде нет заметок с вопросом и ответом.")

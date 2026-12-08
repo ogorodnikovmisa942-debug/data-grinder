@@ -410,7 +410,7 @@ function viewCards(ticket) {
   const rec = S.srs[it.id];
   const isNew = !rec || rec.state === 0;
   const front = it.kind === "card" ? it.text : it.q;
-  const back = it.kind === "card" ? it.translation : it.correct;
+  const back = (it.kind === "card" ? it.translation : it.correct).replace(/\[\[(.+?)\]\]|\*\*(.+?)\*\*/gs, (m, a, b) => a || b);
   const answerBox = el("div", { class: "panel hidden" });
   const showBtn = el("button", { class: "btn primary", onclick: reveal }, "Показать ответ");
   const rateRow = el("div", { class: "rate hidden" });

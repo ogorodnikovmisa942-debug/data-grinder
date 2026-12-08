@@ -47,6 +47,8 @@ P1. Surprise. Target a misconception or a counter-intuitive fact: the answer an 
     Never ask a definition whose answer repeats the question, never ask what common sense already answers.
 P2. Answer before options. The learner first types a short guess WITHOUT seeing options, so "q" must make sense as an open question:
     never write "Which of the following...", "Какое из утверждений...", "Выберите...".
+    The question must be self-contained: it never points at the options ("из этого", "из перечисленного", "из вариантов", "какой из",
+    "что из", "ниже", "выше"). Ask "Что относится к предмету судоустройства?" and not "Что из этого относится к предмету судоустройства?".
 P3. Distractors are misconceptions. Each wrong option is a real beginner belief, preferably taken from MISCONCEPTIONS.
     No absurd, joke or obviously false options. No "all of the above", "none of the above", "не знаю".
 P4. Same form. All options have the same grammatical form, the same kind of content and similar length (within about 30%).

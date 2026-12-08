@@ -407,13 +407,12 @@
                             <div class="bg-neutral-50 dark:bg-neutral-900/40 p-3 sm:p-3.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 text-left">
                                 <span id="card-main-label" class="block text-[10px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider font-mono mb-1">ОТВЕТ / СУТЬ</span>
                                 <div id="card-main-text" class="text-sm sm:text-base font-medium text-neutral-900 dark:text-neutral-100 leading-relaxed break-words whitespace-pre-line">---</div>
+                                <div class="blur-def-actions" data-no-swipe>
+                                    <button type="button" id="card-sec-reveal-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('card-back', this);" class="blur-action-btn" title="Открыть или скрыть слова">Открыть все</button>
+                                </div>
                                 <div id="card-secondary-container" data-blur-sec class="hidden mt-2.5 pt-2.5 border-t border-neutral-200/70 dark:border-neutral-800">
                                     <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
                                         <span id="card-sec-label" class="text-[9px] font-mono uppercase text-neutral-400 dark:text-neutral-500 font-bold tracking-wider">КОНТЕКСТ И ДЕТАЛИ</span>
-                                        <div class="flex items-center gap-1" data-no-swipe>
-                                            <button type="button" id="card-sec-scaffold-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardScaffold('card-secondary-container', this);" class="blur-action-btn" title="Подсказка: показать каркас">Каркас</button>
-                                            <button type="button" id="card-sec-reveal-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('card-back', this);" class="blur-action-btn" title="Открыть или скрыть все подсказки">Открыть</button>
-                                        </div>
                                     </div>
                                     <div id="card-secondary-text" class="blur-chips-row" data-no-swipe></div>
                                 </div>

@@ -29,6 +29,19 @@ _QUESTION_WORDS = set(
 _BANNED = re.compile(
     r"(все\s+(?:выше)?перечисленн|ни\s+один\s+из|нет\s+верного|не\s+знаю|затрудняюсь|all of the above|none of the above|"
     r"выберите|какое\s+из\s+(?:утверждений|перечисленн))", re.IGNORECASE)
+# Вопрос ссылается на варианты («что из этого…», «какой из перечисленных…»): без них он ни к чему не относится,
+# поэтому свободная догадка перед вариантами для него бессмысленна. Это единственное место, где задан такой список.
+NEEDS_OPTIONS_PATTERNS = (
+    r"из\s+этого", r"из\s+этих", r"из\s+того", r"из\s+них",
+    r"из\s+(?:перечисленн|предложенн|приведенн|указанн|следующ|нижеперечисленн|вышеперечисленн)\w*",
+    r"из\s+вариантов", r"из\s+ответов",
+    r"(?:какой|какая|какое|какие|кто|что|который|которая|которое|которые|сколько)\s+из",
+    r"(?:выберите|выбери|отметьте|укажите\s+(?:верн|правильн|неверн|лишн))\w*",
+    r"(?:перечисленн|приведенн|указанн|представленн|предложенн)\w*\s+(?:ниже|выше)",
+    r"(?:следующ\w+|данн\w+)\s+(?:утверждени|вариант|ответ|высказывани|пар|пункт)\w*",
+    r"(?:ниже|выше)\s*:",
+)
+_NEEDS_OPTIONS = re.compile(r"(?<!\w)(?:" + "|".join(NEEDS_OPTIONS_PATTERNS) + r")(?!\w)", re.IGNORECASE)
 _ABSOLUTE = re.compile(r"\b(всегда|никогда|абсолютно|полностью|исключительно|любой|любая|любое|все\s+без\s+исключения|always|never)\b",
                        re.IGNORECASE)
 _HEDGE = re.compile(r"\b(обычно|как\s+правило|чаще\s+всего|может|могут|иногда|в\s+большинстве|отчасти|usually|often|may)\b",
@@ -36,6 +49,11 @@ _HEDGE = re.compile(r"\b(обычно|как\s+правило|чаще\s+все�
 _JOKE = re.compile(r"(шутк|ха-ха|лол|инопланет|волшебн|магия|[!]{2,}|[\U0001F300-\U0001FAFF])", re.IGNORECASE)
 _DETAIL_RE = re.compile(r"[,;:()\[\]—–]|\d+")
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def needs_options(question: str) -> bool:
+    """Вопрос имеет смысл только рядом с вариантами ответа (ссылается на «это», «перечисленное», «выберите»…)."""
+    return bool(_NEEDS_OPTIONS.search(str(question or "").lower().replace("ё", "е")))
 
 
 def _stems(text: str) -> set[str]:
@@ -170,4 +188,4 @@ def validate_pretest_item(item: dict) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
-__all__ = ["validate_pretest_item", "choice_problems", "number_problems", "order_problems"]
+__all__ = ["validate_pretest_item", "needs_options", "NEEDS_OPTIONS_PATTERNS", "choice_problems", "number_problems", "order_problems"]

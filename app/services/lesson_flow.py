@@ -16,6 +16,7 @@ from statistics import median
 from app.core.config import settings
 from app.services.ai_gateway import coverage
 from app.services.ai_gateway.lesson_style import compress_text, split_long_text, word_count
+from app.services.blur_markup import strip_blur_markup
 
 VARIANTS = ("typing", "instant", "compressed")
 DEFAULT_VARIANT = "instant"
@@ -131,7 +132,7 @@ def cloze_from_cards(say: str, cards: list, used: set, seed: str = "") -> dict |
         cid = _get(c, "id")
         if cid in used:
             continue
-        ans = _short_answer(_get(c, "translation") or "")
+        ans = _short_answer(strip_blur_markup(_get(c, "translation") or ""))
         if len(ans) < 2 or word_count(ans) > 4 or len(ans) > 0.6 * len(say):
             continue
         pos = _find_word(say, ans)
@@ -171,7 +172,7 @@ def link_cards(screens: list[dict], cards: list) -> None:
         s["cards"] = []
     for c in cards:
         cid = _get(c, "id")
-        card = {"translation": _get(c, "translation") or ""}
+        card = {"translation": strip_blur_markup(_get(c, "translation") or "")}
         best, best_score = None, 0.0
         for i, st in enumerate(stems):
             score = coverage.card_in_lesson(card, st)
@@ -198,7 +199,7 @@ def present_lesson(lesson: dict | None, cards: list | None = None, variant: str 
     src = [s if isinstance(s, dict) else {"say": str(s)} for s in out.get("screens") or []]
     protect = set()
     for c in cards:
-        protect.update(w for w in coverage.stems(_get(c, "translation") or ""))
+        protect.update(w for w in coverage.stems(strip_blur_markup(_get(c, "translation") or "")))
 
     used: set = set()
     screens: list[dict] = []

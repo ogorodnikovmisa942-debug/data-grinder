@@ -21,6 +21,8 @@ from sqlalchemy import select, update
 
 from app.database.models import Card, KnowledgeNode, PretestAttempt, utc_now
 from app.services.ai_gateway.pretest_builder import question_id
+from app.services.ai_gateway.pretest_quality import needs_options
+from app.services.blur_markup import strip_blur_markup
 
 OBVIOUS_RATE = float(os.getenv("PRETEST_OBVIOUS_RATE", "0.7"))
 OBVIOUS_MIN_N = int(os.getenv("PRETEST_OBVIOUS_MIN_N", "8"))
@@ -51,8 +53,12 @@ def pretest_items(node: KnowledgeNode) -> list[dict]:
 
 
 def client_item(item: dict) -> dict:
-    """Вопрос для клиента: без служебных ссылок на карточки."""
-    return {k: v for k, v in item.items() if k != "cards"}
+    """Вопрос для клиента: без служебных ссылок на карточки. Флаг needs_options (вопрос без вариантов не имеет смысла)
+    проставляется и для вопросов, сохранённых до его появления."""
+    out = {k: v for k, v in item.items() if k != "cards"}
+    if "needs_options" not in out:
+        out["needs_options"] = needs_options(out.get("q") or "")
+    return out
 
 
 async def pretest_payload(db, node: KnowledgeNode, user_id: str) -> dict | None:
@@ -246,7 +252,7 @@ async def regenerate_obvious(db, limit: int = 10, calls: list | None = None) -> 
             continue
         key = node.node_key
         path_map = {"nodes": [{"key": key, "name": node.name, "summary": node.summary}]}
-        cards_by_node = {key: [{"text": c.text, "translation": c.translation} for c in cards]}
+        cards_by_node = {key: [{"text": c.text, "translation": strip_blur_markup(c.translation)} for c in cards]}
         cached = (node.pretest or {}).get("misconceptions") or []
         built, _ = await build_pretests(path_map, cards_by_node, [key], calls, misconceptions={key: cached} if cached else None,
                                         avoid={key: [i["q"] for i in bad]}, force=True)
