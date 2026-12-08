@@ -577,3 +577,35 @@ class LearnerContext(Base):
     skipped = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class StudyGroup(Base):
+    """Учебная группа: одноклассники готовятся к одному предмету, у группы накопительный рейтинг (app/services/study_groups.py)."""
+    __tablename__ = "study_groups"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(16), unique=True, nullable=False, index=True)   # короткий код для ссылки-приглашения
+    subject = Column(String, nullable=False, index=True)                 # нормализованное название предмета
+    deck_id = Column(String(64), nullable=True)                          # готовая колода (data/decks), если группа создана по ней
+    title = Column(String, nullable=False)
+    owner_user_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    members = relationship("StudyGroupMember", back_populates="group", cascade="all, delete-orphan")
+
+
+class StudyGroupMember(Base):
+    """Участник группы. Очки считаются с joined_at; left_at задан — участник вышел (строка остаётся, повторный вход начинает счёт заново)."""
+    __tablename__ = "study_group_members"
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", name="uq_study_group_members_group_user"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("study_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    display_name = Column(String, nullable=False)
+    joined_at = Column(DateTime, default=utc_now, nullable=False)
+    left_at = Column(DateTime, nullable=True)
+
+    group = relationship("StudyGroup", back_populates="members")

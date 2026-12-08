@@ -1109,6 +1109,9 @@ window.checkDeepLinkOrHash = async function() {
     let jobId = null;
     const hash = window.location.hash || '';
 
+    // Приглашение в учебную группу: start_param вида g_<код> (один раз за запуск)
+    if (typeof window.joinGroupFromStartParam === 'function') await window.joinGroupFromStartParam();
+
     // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
     // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);

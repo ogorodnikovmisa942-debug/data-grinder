@@ -348,6 +348,7 @@ function showExamReview(data) {
     renderExamEmergency(data);
     const simBtn = document.getElementById('exam-sim-btn');
     if (simBtn) simBtn.classList.toggle('hidden', data.phase === 'past' || !(data.tickets && data.tickets.ok));
+    if (typeof refreshExamGroupButton === 'function') refreshExamGroupButton(data);
     renderExamMissing(data.items || []);
     renderExamList(data.items || []);
     setExamButtons(data.phase === 'past' ? 'Закрыть' : 'Начать подготовку', 'Выключить режим', true);

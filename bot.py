@@ -21,6 +21,7 @@ from app.database.models import UserSession, UserSetting, InviteCode, utc_now
 from app.services.card_db_sync import save_cards_to_database, append_or_sync_cards_to_database
 from app.services.generation_worker import generation_worker_loop
 from app.core.config import settings
+from app.services.study_groups import GroupError, join_group, parse_group_payload
 
 # Модуль админ-панели и клавиатур
 from app.bot.keyboards import build_admin_keyboard, render_admin_dashboard_text
@@ -72,6 +73,7 @@ async def cmd_start(message: types.Message):
     elif low_payload.startswith("inv"):
         invite_code_clean = payload.strip().upper()
 
+    group_info = None    # {"title", "note"} | {"error"}
     invite_status = None # "enrolled" | "already_enrolled" | "already_used" | "not_found"
     try:
         async with AsyncSessionLocal() as db:
@@ -155,6 +157,17 @@ async def cmd_start(message: types.Message):
                         print(f"[Bot WARN] Ошибка загрузки общей колоды {deck_token}: {d_err}")
 
             await db.commit()
+
+            # Приглашение в учебную группу (?start=g_<код>)
+            group_code = parse_group_payload(payload)
+            if group_code:
+                try:
+                    joined = await join_group(db, user_id_str, group_code, message.from_user.first_name)
+                    group_info = {"title": joined["group"].title, "note": joined["note"]}
+                except LookupError:
+                    group_info = {"error": "Группа не найдена: проверьте ссылку."}
+                except GroupError as g_err:
+                    group_info = {"error": str(g_err)}
     except Exception as db_err:
         print(f"[Bot] Ошибка работы с БД при /start: {db_err}")
 
@@ -162,7 +175,14 @@ async def cmd_start(message: types.Message):
         [InlineKeyboardButton(text="[ОТКРЫТЬ КАРТОЧКИ]", web_app=WebAppInfo(url=WEBAPP_URL))]
     ])
     
-    if shared_deck_info:
+    if group_info:
+        if group_info.get("error"):
+            welcome_text = html.escape(group_info["error"])
+        else:
+            welcome_text = f"Вы в группе «{html.escape(group_info['title'])}». Откройте приложение — рейтинг на главном экране."
+            if group_info.get("note"):
+                welcome_text += "\n" + html.escape(group_info["note"])
+    elif shared_deck_info:
         welcome_text = (
             f"Колода «{html.escape(shared_deck_info['title'])}» подключена.\n\n"
             f"• <b>Предмет:</b> <code>{shared_deck_info['subject']}</code>\n"
