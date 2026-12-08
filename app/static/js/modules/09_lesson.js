@@ -948,7 +948,7 @@ function lessonTypedMatches(value, ask) {
 function renderLessonAsk(s) {
     const ask = s.ask;
     const attempt = lessonState.attempts[lessonState.idx];
-    sayLesson(ask.q, 'think');
+    sayLesson(ask.q, 'think', undefined, (s.accents || []).filter(a => a && a.text && String(ask.q).includes(a.text)));   // акценты абзаца, которые не попали в пропуск
     const optionsEl = document.getElementById('lesson-options');
     if (!optionsEl) return;
     if (ask.kind === 'choose') {
