@@ -21,6 +21,7 @@ from app.database.models import (
 from app.services.card_db_sync import save_cards_to_database, append_or_sync_cards_to_database
 from app.core.config import settings
 from app.bot.keyboards import build_admin_keyboard, render_admin_dashboard_text
+from app.bot.admin_report_views import handle_report_action
 
 admin_router = Router(name="admin_router")
 
@@ -242,6 +243,9 @@ async def handle_admin_callbacks(callback: CallbackQuery):
             parse_mode="HTML"
         )
         await callback.answer("Сводка обновлена")
+
+    elif action == "admin_reports" or action.startswith("admin_rep_"):
+        await handle_report_action(callback, action)
 
     elif action in ("admin_participants", "admin_users") or action.startswith("admin_users_page:"):
         filter_type = "part" if action == "admin_participants" else ("all" if action == "admin_users" else action.split(":")[2])

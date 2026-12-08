@@ -4,7 +4,7 @@ import csv
 import io
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import Integer, text, select, update, delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -718,20 +718,15 @@ async def fsrs_benchmark_report(
     db: AsyncSession = Depends(get_db)
 ):
     """Проигрывает журнал повторений через ваш FSRS и ванильные FSRS-4/4.5/5/6; ничего не меняет в базе."""
-    from app.services.fsrs_benchmark import load_reviews_from_db, run_benchmark, format_report
-
-    reviews = await load_reviews_from_db(db, user_id=user_id)
-    if not reviews:
-        text_msg = "Журнал повторений пуст — сравнивать нечего."
+    from app.services.admin_reports import benchmark_data
+    data = await benchmark_data(db, user_id=user_id, fit=fit)
+    if data["status"] == "empty":
         if format == "text":
-            return PlainTextResponse(text_msg)
-        return {"status": "empty", "message": text_msg}
-    source = "база приложения" + (f", пользователь {user_id}" if user_id else "")
-    report = await asyncio.to_thread(run_benchmark, reviews, fit=fit, fit_max_evals=200, source=source)
-    table = format_report(report)
+            return PlainTextResponse(data["message"])
+        return {"status": "empty", "message": data["message"]}
     if format == "text":
-        return PlainTextResponse(table)
-    return {"status": "success", "verdict": report["verdict"], "table": table, "report": report}
+        return PlainTextResponse(data["table"])
+    return {"status": "success", "verdict": data["verdict"], "table": data["table"], "report": data["report"]}
 
 
 # --- 7. СТАТУС ИИ (модель одна — deepseek-flash из настроек, смены модели из админки нет) ---
@@ -741,31 +736,8 @@ async def get_ai_provider_status(
     token: str = Depends(verify_admin_token)
 ):
     """Возвращает статус текущей конфигурации DeepSeek."""
-    current_model = settings.DEEPSEEK_MODEL
-    active_has_key = bool(settings.DEEPSEEK_API_KEY)
-
-    def mask_key(k: str) -> str:
-        if not k:
-            return ""
-        if len(k) <= 8:
-            return "***"
-        return f"{k[:4]}...{k[-4:]}"
-
-    return {
-        "status": "success",
-        "provider": "deepseek",
-        "model": current_model,
-        "active_has_key": active_has_key,
-        "deepseek": {
-            "model": settings.DEEPSEEK_MODEL,
-            "base_url": settings.DEEPSEEK_BASE_URL,
-            "has_key": active_has_key,
-            "key_masked": mask_key(settings.DEEPSEEK_API_KEY)
-        },
-        # Модели по этапам нарезки и цены (ai_gateway/routing.py): что меняется переменными AI_MODEL_CHEAP, AI_STAGE_TIERS, AI_MODEL_PRICES
-        "routing": routing_table(),
-        "prices": price_table(),
-    }
+    from app.services.admin_reports import ai_provider_data
+    return ai_provider_data()
 
 
 # --- 8. ПРЕДТЕСТ: ДОЛЯ ВЕРНЫХ ОТВЕТОВ И «СЛИШКОМ ОЧЕВИДНЫЕ» ВОПРОСЫ ---
@@ -778,26 +750,8 @@ async def get_pretest_stats(
     db: AsyncSession = Depends(get_db),
 ):
     """Доля верных первых ответов по каждому вопросу предтеста; obvious=true — «слишком очевидный», на перегенерацию."""
-    from app.database.models import KnowledgeNode
-    from app.services.pretest import question_stats, find_item, OBVIOUS_MIN_N, OBVIOUS_RATE
-    stats = await question_stats(db, min_n=min_n, rate=rate)
-    node_ids = {s["node_id"] for s in stats if s["node_id"]}
-    nodes = ({n.id: n for n in (await db.execute(select(KnowledgeNode).where(KnowledgeNode.id.in_(node_ids)))).scalars().all()}
-             if node_ids else {})
-    for s in stats:
-        node = nodes.get(s["node_id"])
-        item = find_item(node, s["question_id"]) if node else None
-        s["node_name"] = node.name if node else None
-        s["subject"] = node.subject if node else None
-        s["question"] = item["q"] if item else None
-    return {
-        "status": "success",
-        "min_n": min_n or OBVIOUS_MIN_N,
-        "rate": rate or OBVIOUS_RATE,
-        "questions": stats,
-        "obvious_count": sum(1 for s in stats if s["obvious"]),
-        "attempts": sum(s["attempts"] for s in stats),
-    }
+    from app.services.admin_reports import pretest_stats_data
+    return await pretest_stats_data(db, min_n=min_n, rate=rate)
 
 
 @router.post("/pretest/regenerate")
@@ -807,14 +761,8 @@ async def regenerate_obvious_pretests(
     db: AsyncSession = Depends(get_db),
 ):
     """Новые вопросы для тем со «слишком очевидными» вопросами (вызов ИИ, порядка $0.0005 на тему)."""
-    from app.services.pretest import regenerate_obvious
-    from app.services.generation_worker import _record_path_calls
-    calls: list[dict] = []
-    report = await regenerate_obvious(db, limit=limit, calls=calls)
-    await db.commit()
-    if calls:
-        await _record_path_calls("pretest-regenerate", "admin", calls)
-    return {"status": "success", **report, "cost_usd": round(sum(c.get("cost_usd", 0.0) for c in calls), 6)}
+    from app.services.admin_reports import pretest_regenerate_data
+    return await pretest_regenerate_data(db, limit=limit)
 
 
 @router.get("/ai-models-report")
@@ -825,24 +773,8 @@ async def ai_models_report(
 ):
     """Расход нарезки по этапам и моделям за days дней: сравнить дешёвую модель с основной по цене, сбоям и обрезанным ответам.
     paid_by=user — вызовы на ключах пользователей (не расход владельца); stage=cache — нарезки, взятые из кэша (расход 0)."""
-    from datetime import timedelta
-    since = utc_now() - timedelta(days=days)
-    rows = (await db.execute(
-        select(AiTelemetryLog.stage, AiTelemetryLog.model_resolved, AiTelemetryLog.paid_by,
-               func.count(AiTelemetryLog.id), func.sum(AiTelemetryLog.cost_usd),
-               func.sum(AiTelemetryLog.prompt_tokens), func.sum(AiTelemetryLog.cache_hit_tokens),
-               func.sum(AiTelemetryLog.completion_tokens),
-               func.sum(func.cast(AiTelemetryLog.status == "failed", Integer)),
-               func.sum(func.cast(AiTelemetryLog.is_truncated, Integer)))
-        .where(AiTelemetryLog.created_at >= since)
-        .group_by(AiTelemetryLog.stage, AiTelemetryLog.model_resolved, AiTelemetryLog.paid_by)
-        .order_by(func.sum(AiTelemetryLog.cost_usd).desc())
-    )).all()
-    return {"status": "success", "days": days, "routing": routing_table(), "prices": price_table(), "rows": [
-        {"stage": r[0] or "?", "model": r[1], "paid_by": r[2] or "owner", "calls": int(r[3] or 0),
-         "cost_usd": round(float(r[4] or 0.0), 6), "prompt_tokens": int(r[5] or 0), "cache_hit_tokens": int(r[6] or 0),
-         "completion_tokens": int(r[7] or 0), "failed": int(r[8] or 0), "truncated": int(r[9] or 0)}
-        for r in rows]}
+    from app.services.admin_reports import ai_models_data
+    return await ai_models_data(db, days=days)
 
 
 # --- 9. ЭКСПЕРИМЕНТ С ПОДАЧЕЙ ТЕКСТА УРОКА (typing | instant | compressed) ---
@@ -855,9 +787,78 @@ async def get_lesson_experiment_summary(
 ):
     """Сводка по вариантам: пользователи, открыто и пройдено уроков, доля прохождения, медиана мс на слово, доля «пролистанных»
     экранов, пропуски, точность ответов; плюс счётчики правок и отказов от карточек."""
-    from datetime import timedelta
-    from app.database.models import LearningEvent
-    from app.services.lesson_flow import experiment_summary
-    since = utc_now() - timedelta(days=days)
-    rows = (await db.execute(select(LearningEvent).where(LearningEvent.created_at >= since))).scalars().all()
-    return {"status": "success", "days": days, **experiment_summary(rows)}
+    from app.services.admin_reports import lesson_experiment_data
+    return await lesson_experiment_data(db, days=days)
+
+
+# --- 10. ЧИТАЕМАЯ СТРАНИЦА-СВОДКА ДЛЯ БРАУЗЕРА (только просмотр) ---
+
+_DASHBOARD_CSS = (
+    "body{font-family:system-ui,sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#1c1e21;line-height:1.45}"
+    "h1{font-size:20px;margin:4px 0 12px}h2{font-size:16px;margin:0 0 8px}"
+    "section{background:#fff;border-radius:10px;padding:12px;margin:0 0 12px;box-shadow:0 1px 2px rgba(0,0,0,.08)}"
+    "p{margin:4px 0;overflow-wrap:anywhere}.err{color:#b00020}a{color:#0b57d0}.links{font-size:14px;margin-top:8px}"
+    ".warn{font-size:13px;color:#6b6f76}"
+)
+
+
+@router.get("/dashboard", response_class=HTMLResponse)
+async def admin_dashboard(
+    request: Request,
+    days: int = Query(30, ge=1, le=365),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Страница только для чтения: краткие итоги всех отчётов. Открывается в браузере: /api/admin/dashboard?token=ТОКЕН.
+    Токен приложение нигде не пишет в журнал; в ссылках страницы он нужен, чтобы отчёты открывались одним касанием."""
+    from html import escape
+    from urllib.parse import quote
+    from app.services import admin_reports as ar
+
+    tok = quote(token, safe="")
+
+    def link(path: str, label: str) -> str:
+        return f'<a href="/api/admin/{path}{"&amp;" if "?" in path else "?"}token={tok}">{escape(label)}</a>'
+
+    def block(title: str, lines: list[str], links: str = "") -> str:
+        body = "".join(f"<p>{escape(x)}</p>" for x in lines)
+        return f"<section><h2>{escape(title)}</h2>{body}" + (f'<div class="links">{links}</div>' if links else "") + "</section>"
+
+    def failed(title: str, exc: Exception) -> str:
+        return f'<section><h2>{escape(title)}</h2><p class="err">Не удалось построить отчёт: {escape(type(exc).__name__)}.</p></section>'
+
+    parts = []
+    try:
+        parts.append(block("Статус ИИ", ar.ai_provider_lines(ar.ai_provider_data()), link("ai-provider", "полностью (JSON)")))
+    except Exception as e:
+        parts.append(failed("Статус ИИ", e))
+    try:
+        parts.append(block(f"Расход ИИ по этапам за {days} дн.", ar.ai_models_lines(await ar.ai_models_data(db, days)),
+                           link(f"ai-models-report?days={days}", "полностью (JSON)")))
+    except Exception as e:
+        parts.append(failed("Расход ИИ", e))
+    try:
+        parts.append(block("Предтест: слишком очевидные вопросы", ar.pretest_lines(await ar.pretest_stats_data(db)),
+                           link("pretest/stats", "полностью (JSON)")))
+    except Exception as e:
+        parts.append(failed("Предтест", e))
+    try:
+        parts.append(block(f"Подача текста урока за {days} дн.", ar.lesson_experiment_lines(await ar.lesson_experiment_data(db, days)),
+                           link(f"lesson-experiment?days={days}", "полностью (JSON)")))
+    except Exception as e:
+        parts.append(failed("Подача текста урока", e))
+    try:
+        parts.append(block("Прогноз повторений: ваш FSRS против эталонных", ar.benchmark_lines(await ar.benchmark_data(db)),
+                           link("fsrs-benchmark?format=text", "полная таблица (текст)")))
+    except Exception as e:
+        parts.append(failed("Прогноз повторений", e))
+
+    page = (
+        '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="robots" content="noindex"><title>Админка Data Grinder</title>'
+        f"<style>{_DASHBOARD_CSS}</style></head><body><h1>Админка Data Grinder</h1>"
+        + "".join(parts)
+        + '<p class="warn">Страница только для чтения. Адрес с токеном — как пароль: никому не пересылайте.</p></body></html>'
+    )
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"})
