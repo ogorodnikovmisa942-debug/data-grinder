@@ -48,6 +48,16 @@
                     </div>
                     <div class="exam-progress" aria-hidden="true"><div id="exam-progress-fill" class="exam-progress-fill"></div></div>
 
+                    <!-- Готовая колода: билеты на сегодня по плану колоды -->
+                    <div id="exam-deck" class="exam-card hidden">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="exam-section">План на сегодня</span>
+                            <span id="exam-deck-day" class="exam-note"></span>
+                        </div>
+                        <p id="exam-deck-todo" class="exam-note"></p>
+                        <div id="exam-deck-today" class="exam-chips"></div>
+                    </div>
+
                     <div id="exam-readiness" class="exam-card hidden">
                         <div class="flex items-baseline justify-between gap-2">
                             <span class="exam-section">Готовность</span>
@@ -65,6 +75,19 @@
                         </div>
                     </div>
 
+                    <!-- Готовая колода: только то, что изменилось после выхода учебника -->
+                    <div id="exam-flash" class="exam-card hidden">
+                        <label class="flex items-center justify-between gap-3 cursor-pointer">
+                            <span class="text-sm font-semibold">Только ⚡ изменения</span>
+                            <input id="exam-flash-toggle" type="checkbox" class="exam-toggle" onchange="examToggleFlash(this.checked)">
+                        </label>
+                        <p id="exam-flash-note" class="exam-note"></p>
+                        <details id="exam-changes-wrap">
+                            <summary class="exam-section cursor-pointer">Что изменилось</summary>
+                            <div id="exam-changes" class="flex flex-col gap-2 mt-2"></div>
+                        </details>
+                    </div>
+
                     <button id="exam-sim-btn" type="button" class="oq-btn" onclick="examSimStart()">Симулятор: вытянуть билет</button>
 
                     <div id="exam-missing-wrap" class="hidden flex flex-col gap-2">
@@ -78,6 +101,14 @@
                         <h4 class="exam-section">Все билеты</h4>
                         <ol id="exam-list" class="exam-list"></ol>
                     </div>
+                </div>
+
+                <!-- 4. Билет по пунктам: тезисы эталона, темы, изменения -->
+                <div id="exam-ticket" class="hidden flex flex-col gap-3 select-text">
+                    <p id="exam-ticket-title" class="text-sm font-semibold leading-snug"></p>
+                    <p id="exam-ticket-nodes" class="exam-note"></p>
+                    <ol id="exam-ticket-points" class="exam-sim-list"></ol>
+                    <div id="exam-ticket-changes" class="flex flex-col gap-2"></div>
                 </div>
 
                 <!-- 3. Симулятор: случайный билет, таймер, проверка по тезисам -->

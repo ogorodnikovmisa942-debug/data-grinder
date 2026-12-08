@@ -104,9 +104,73 @@ async function apiFetch(url, options = {}) {
     if (!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         opts.signal = AbortSignal.timeout(12000);
     }
-    
-    return fetch(url, opts);
+
+    const method = String(opts.method || 'GET').toUpperCase();
+    let res;
+    try {
+        res = await fetch(url, opts);
+    } catch (e) {
+        // Сети нет или она не ответила: показываем тихую отметку вместо ошибок, ответы лежат в очереди
+        if (e && (e.name === 'TypeError' || e.name === 'TimeoutError')) setNetworkState(false);
+        throw e;
+    }
+    setNetworkState(true);
+    // Любая успешная запись меняет состояние на сервере: ранее прочитанное (план, счётчики, следующий шаг) устарело
+    if (method !== 'GET' && method !== 'HEAD' && res.ok) apiInvalidate();
+    return res;
 }
+
+// ============================================================================
+// СЕТЬ: отметка «нет сети» и короткая память для повторяющихся чтений (смена экранов не должна перезапрашивать одно и то же)
+// ============================================================================
+let networkOnline = true;
+function setNetworkState(online) {
+    if (networkOnline === online) return;
+    networkOnline = online;
+    if (typeof renderAnswerSyncBadge === 'function') renderAnswerSyncBadge();
+    if (online && typeof flushAnswerQueue === 'function' && answerQueue.length && !answerFlushing) flushAnswerQueue(true);
+}
+
+const apiCache = new Map();      // url -> { t, data }
+const apiLastGood = new Map();   // url -> data: на случай обрыва связи показываем последнее известное
+const apiInflight = new Map();   // url -> Promise: одинаковые запросы подряд идут одним
+let apiCacheGen = 0;
+
+function apiInvalidate() {
+    apiCacheGen++;
+    apiCache.clear();
+    apiInflight.clear();
+}
+window.apiInvalidate = apiInvalidate;
+
+// JSON по GET с короткой памятью (ttl, мс). Сбой сети при stale=true отдаёт последнее известное значение;
+// ответ сервера с ошибкой (4xx/5xx) всегда бросает исключение со status.
+window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
+    const hit = apiCache.get(url);
+    if (hit && Date.now() - hit.t < ttl) return hit.data;
+    if (apiInflight.has(url)) return apiInflight.get(url);
+    const gen = apiCacheGen;
+    const p = (async () => {
+        let res;
+        try {
+            res = await apiFetch(url);
+        } catch (e) {
+            if (stale && apiLastGood.has(url)) return apiLastGood.get(url);
+            throw e;
+        }
+        if (!res.ok) {
+            const err = new Error(`HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+        }
+        const data = await res.json();
+        apiLastGood.set(url, data);
+        if (gen === apiCacheGen) apiCache.set(url, { t: Date.now(), data });
+        return data;
+    })();
+    apiInflight.set(url, p);
+    try { return await p; } finally { if (apiInflight.get(url) === p) apiInflight.delete(url); }
+};
 
 // ============================================================================
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
@@ -150,6 +214,8 @@ window.alert = function(message) {
 // ============================================================================
 // НАДЁЖНАЯ ОТПРАВКА ОТВЕТОВ: очередь в localStorage, повторы, идемпотентность (client_id)
 // Ответ ставится в очередь сразу, уходит на сервер по порядку; при сбое сети остаётся и уходит позже.
+// В очереди — ответы на карточки (/api/answer) и записи урока (предтест, прохождение, события): у записи есть url.
+// Сервер по client_id узнаёт повтор и не записывает его второй раз.
 // ============================================================================
 const ANSWER_QUEUE_KEY = 'dg_answer_queue_v1';
 const ANSWER_QUEUE_MAX = 500;
@@ -158,6 +224,7 @@ let answerFlushing = false;
 let answerRetryTimer = null;
 let answerRetryDelay = 4000;
 let answerLastFailed = false;
+const answerWaiters = new Map();   // client_id -> resolve: кто ждёт исхода конкретной записи ('sent' | 'queued' | 'rejected')
 
 function newClientId() {
     try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (_) {}
@@ -172,17 +239,24 @@ function restoreAnswerQueue() {
     try {
         const raw = localStorage.getItem(ANSWER_QUEUE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.card_id && x.client_id).slice(-ANSWER_QUEUE_MAX);
+        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.client_id && (x.card_id || x.url)).slice(-ANSWER_QUEUE_MAX);
     } catch (_) { answerQueue = []; }
 }
 
+function settleWaiter(clientId, outcome) {
+    const w = answerWaiters.get(clientId);
+    if (w) { answerWaiters.delete(clientId); w(outcome); }
+}
+
+// Тихая отметка внизу: нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
-    if (!pending || !answerLastFailed) {
+    if (networkOnline && (!pending || !answerLastFailed)) {
         if (el) el.remove();
         return;
     }
+    if (!document.body) return;
     if (!el) {
         el = document.createElement('button');
         el.id = 'answer-sync-badge';
@@ -190,16 +264,20 @@ function renderAnswerSyncBadge() {
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
         el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
-            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:8px 14px;border-radius:16px;border:1px solid #f59e0b;background:#1c1917;color:#fbbf24;font:600 12px/1.3 monospace;cursor:pointer;';
+            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
+            'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);
         document.body.appendChild(el);
     }
-    el.textContent = `Не отправлено ответов: ${pending}. Нажмите, чтобы повторить`;
+    el.textContent = pending
+        ? `Нет сети, ответы сохранятся (${pending})`
+        : 'Нет сети, ответы сохранятся';
 }
 
 function scheduleAnswerRetry() {
     answerLastFailed = true;
     renderAnswerSyncBadge();
+    answerQueue.forEach(it => settleWaiter(it.client_id, 'queued'));
     if (answerRetryTimer) return;
     answerRetryTimer = setTimeout(() => {
         answerRetryTimer = null;
@@ -216,13 +294,15 @@ async function flushAnswerQueue(manual = false) {
     try {
         while (answerQueue.length) {
             const item = answerQueue[0];
+            const url = item.url || '/api/answer';
+            const opts = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item.url ? { ...(item.body || {}), client_id: item.client_id } : item)
+            };
             let res;
             try {
-                res = await apiFetch('/api/answer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(item)
-                });
+                res = item.url ? await apiFetch(item.url, opts) : await apiFetch('/api/answer', opts);
             } catch (_) {
                 scheduleAnswerRetry();
                 return;
@@ -232,11 +312,13 @@ async function flushAnswerQueue(manual = false) {
                 persistAnswerQueue();
                 sentAny = true;
                 answerRetryDelay = 4000;
+                settleWaiter(item.client_id, 'sent');
             } else if (res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status)) {
-                // Ответ невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
-                console.warn('[Data Grinder] Ответ отклонён сервером, пропускаю:', res.status, item.card_id);
+                // Запись невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
+                console.warn('[Data Grinder] Запись отклонена сервером, пропускаю:', res.status, url);
                 answerQueue.shift();
                 persistAnswerQueue();
+                settleWaiter(item.client_id, 'rejected');
             } else {
                 scheduleAnswerRetry();
                 return;
@@ -252,12 +334,27 @@ async function flushAnswerQueue(manual = false) {
     }
 }
 
-// Единая точка отправки ответа: ставит в очередь и запускает отправку
-window.queueAnswer = function(payload) {
-    answerQueue.push({ ...payload, client_id: newClientId(), answered_at: Date.now() });
+function pushQueueItem(item) {
+    answerQueue.push(item);
     if (answerQueue.length > ANSWER_QUEUE_MAX) answerQueue.shift();
     persistAnswerQueue();
+    apiInvalidate();   // состояние на сервере вот-вот изменится: прочитанное раньше (счётчики, следующий шаг) устарело
+}
+
+// Единая точка отправки ответа на карточку: ставит в очередь и запускает отправку
+window.queueAnswer = function(payload) {
+    pushQueueItem({ ...payload, client_id: newClientId(), answered_at: Date.now() });
     return flushAnswerQueue();
+};
+
+// Запись урока и т.п. через ту же очередь: { url, body }. Возвращает 'sent' (дошла), 'queued' (нет сети: сохранена,
+// уйдёт сама) или 'rejected' (сервер не принял). Тот же client_id при повторе: сервер не запишет дважды.
+window.queueRequest = function(url, body) {
+    const clientId = newClientId();
+    const outcome = new Promise(resolve => answerWaiters.set(clientId, resolve));
+    pushQueueItem({ url, body: body || {}, client_id: clientId, queued_at: Date.now() });
+    flushAnswerQueue();
+    return outcome;
 };
 
 restoreAnswerQueue();
@@ -276,7 +373,8 @@ async function syncUserTimezone() {
     } catch (_) {}
 }
 window.addEventListener('load', () => { setTimeout(syncUserTimezone, 1500); });
-window.addEventListener('online', () => flushAnswerQueue(true));
+window.addEventListener('online', () => { setNetworkState(true); flushAnswerQueue(true); });
+window.addEventListener('offline', () => setNetworkState(false));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushAnswerQueue(); });
 window.addEventListener('load', () => { if (answerQueue.length) flushAnswerQueue(); });
 

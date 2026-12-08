@@ -103,6 +103,17 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE cards ADD COLUMN user_analogy JSON"))
         if "hypercorrection" not in columns_cards:
             await db.execute(text("ALTER TABLE cards ADD COLUMN hypercorrection BOOLEAN"))
+        # Готовые колоды в приложении (alembic 20261209_ready_deck_in_app): «⚡ изменилось», билеты и план из колоды
+        if "change_id" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN change_id VARCHAR(40)"))
+        res_plans = await db.execute(text("PRAGMA table_info(exam_plans)"))
+        columns_plans = [row[1] for row in res_plans.fetchall()]
+        if columns_plans and "deck_meta" not in columns_plans:
+            await db.execute(text("ALTER TABLE exam_plans ADD COLUMN deck_meta JSON"))
+        res_tickets = await db.execute(text("PRAGMA table_info(exam_tickets)"))
+        columns_tickets = [row[1] for row in res_tickets.fetchall()]
+        if columns_tickets and "changes" not in columns_tickets:
+            await db.execute(text("ALTER TABLE exam_tickets ADD COLUMN changes JSON"))
 
         # Предтест темы: вопросы и кэш типичных ошибок новичков (alembic 20261208_pretest_attempts)
         res_nodes = await db.execute(text("PRAGMA table_info(knowledge_nodes)"))

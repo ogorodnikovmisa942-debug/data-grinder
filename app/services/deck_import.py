@@ -172,6 +172,7 @@ def _card_fields(c: dict) -> dict:
         "initial_difficulty_tier": c.get("difficulty") or "medium",
         "layer": int(c.get("layer", 1)),
         "mnemonic": None,
+        "change_id": c.get("change") or ("flash" if "⚡" in (c.get("flags") or []) else None),
     }
 
 
@@ -196,6 +197,16 @@ def deck_to_path_result(deck: dict) -> dict:
                 "nodes": nodes, "edges": edges},
         "packs": packs, "intro": intro_lesson(deck), "facts": {}, "source_type": "notes",
     }
+
+
+def deck_meta(deck: dict, ticket_ns: set[int]) -> dict:
+    """Что приложение хранит от колоды в плане экзамена: план по дням (какие билеты когда) и таблица «что изменилось»."""
+    days = [{"day": int(d["day"]), "tickets": [n for n in d.get("tickets") or [] if n in ticket_ns],
+             "todo": str(d.get("todo") or "")[:400]}
+            for d in deck.get("plan") or [] if d.get("day")]
+    changes = [{"id": str(c["id"])[:40], "what": str(c.get("what") or "")[:200], "before": str(c.get("before") or "")[:400],
+                "now": str(c.get("now") or "")[:600]} for c in deck.get("changes") or [] if c.get("id")]
+    return {"deck_id": deck.get("deck_id"), "plan": days, "changes": changes}
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +244,10 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
             exam_date = local_now(await get_user_timezone(db, user_id)).date() + timedelta(days=days)
         tickets = [{
             "n": t.get("n", i), "question": t["title"], "node_ids": [node_by_name[t["title"][:120]]],
-            "points": ticket_points(t),
+            "points": ticket_points(t), "changes": list(t.get("changes") or []),
         } for i, t in enumerate(deck["topics"], 1) if t.get("outline")]
         plan = await create_ready_plan(db, user_id, subject, (deck.get("exam") or {}).get("title") or "Билеты",
-                                       exam_date, tickets)
+                                       exam_date, tickets, deck_meta=deck_meta(deck, {t["n"] for t in tickets}))
         result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat())
     await db.commit()
     return result

@@ -492,14 +492,19 @@ async function finishLesson() {
 
     setLessonButtons('Сохраняю…', false, null);
     try {
-        const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/complete`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // Прохождение идёт через очередь: при обрыве связи оно сохранится на телефоне и дойдёт само, повтор не задвоится
+        const outcome = await queueRequest(`/api/path/node/${lessonState.nodeId}/complete`,
+            { checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() });
+        if (outcome === 'rejected') throw new Error('rejected');
         lessonState.completed = true;
         lessonFlushEvents();
+        if (outcome === 'queued') {
+            sayLesson('Нет сети. Прогресс сохранён на телефоне и отправится, когда связь вернётся.', 'talk');
+            setLessonButtons('Закрыть', true, null);
+            lessonState.onNext = () => closeLesson();
+            lessonState.onSecondary = null;
+            return;
+        }
     } catch (e) {
         console.error('Не удалось сохранить прохождение урока:', e);
         sayLesson('Прогресс не сохранился. Проверьте связь.', 'confused', 'shake');
@@ -868,12 +873,7 @@ function lessonFlushEvents() {
     if (!lessonState || !lessonState.events || !lessonState.events.length) return;
     const events = lessonState.events.splice(0, lessonState.events.length);
     try {
-        apiFetch(`/api/path/node/${lessonState.nodeId}/lesson-events`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ events }),
-            keepalive: true
-        }).catch(() => {});
+        queueRequest(`/api/path/node/${lessonState.nodeId}/lesson-events`, { events });   // аналитика не мешает уроку, но и не теряется
     } catch (_) { /* аналитика не мешает уроку */ }
 }
 

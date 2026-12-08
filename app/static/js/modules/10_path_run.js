@@ -517,9 +517,12 @@ function renderStarterExam(exam) {
         const t = exam.tickets || {};
         const d = exam.days_left;
         const ready = exam.readiness ? ` · готовность ${exam.readiness.percent}%` : '';
+        const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
+            ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
+        const flash = typeof examOnlyChanges === 'function' && examOnlyChanges(exam.subject || activeRunSubject()) ? ' · только ⚡' : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
-            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready} · закреплено ${t.strong || 0} из ${t.ok || 0}`;
+            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
     }
 }
 
@@ -531,9 +534,7 @@ async function refreshStarterPriority(subject) {
     if (!el || !text) return;
     el.classList.add('hidden');
     try {
-        const res = await apiFetch('/api/exams/priorities');
-        if (!res.ok) return;
-        const items = (await res.json()).items || [];
+        const items = (await apiGetJson('/api/exams/priorities', { ttl: 30000 })).items || [];
         if (items.length < 2 || items[0].subject === subject) return;
         const top = items[0];
         starterPrioritySubject = top.subject;
@@ -556,9 +557,7 @@ const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовит
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
 async function starterDeckState(subject) {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`);
-        if (!res.ok) return null;
-        const d = await res.json();
+        const d = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`, { ttl: 10000 });
         return { total: d.total_cards || 0, newToday: d.new_remaining_today || 0 };
     } catch (_) { return null; }
 }
@@ -649,9 +648,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         renderStarterExam(exam);
         refreshStarterPriority(subject);
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
-        const res = await apiFetch(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`);
-        if (!res.ok) return;
-        const step = await res.json();
+        const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };
         if (scope === 'exam' && step.type === 'done') {
             const ex = examDoneView(step);

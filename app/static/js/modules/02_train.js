@@ -1100,7 +1100,7 @@ async function fetchActiveSession(mode = 'mixed') {
         currentSessionMode = mode;
         const run = (window.pathRun && window.pathRun.active) ? window.pathRun.sessionQuery() : null;
         const targetSub = run ? run.subject : currentSubject;
-        const runParams = run ? run.params : '';
+        const runParams = (run ? run.params : '') + (typeof examOnlyChanges === 'function' && examOnlyChanges(targetSub) ? '&only_changes=true' : '');
         const response = await apiFetch(`/api/session?subject=${encodeURIComponent(targetSub)}&mode=${mode}${runParams}`);
         if (!response.ok) {
             console.error("[Data Grinder] Сбой ответа сессии:", response.status);
@@ -2058,9 +2058,7 @@ if (document.getElementById('action-buttons')) {
 
 async function updateGlobalBadges() {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${currentSubject}`);
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(currentSubject)}`, { ttl: 10000 });
         if (!data || typeof data !== 'object') return;
         window.surveyCompletedToday = data.survey_completed || false;
         window.isExperimentParticipant = !!data.is_experiment_participant;

@@ -89,6 +89,8 @@ class Card(Base):
     lesson_flag = Column(String(16), nullable=True)                 # erred | surprised
     is_suspended = Column(Boolean, default=False, nullable=True)    # отклонена человеком: в очередь не попадает
     user_analogy = Column(JSON, nullable=True)                      # {"text", "breaks", "checked", "at"}
+    # Готовые колоды: карточка про то, что изменилось в законодательстве («⚡»); значение — id изменения из колоды
+    change_id = Column(String(40), nullable=True, index=True)
 
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")
@@ -499,6 +501,8 @@ class ExamPlan(Base):
     error = Column(String, nullable=True)
     cost_usd = Column(Float, nullable=False, default=0.0)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+    # План из готовой колоды: {"deck_id", "plan": [{"day", "tickets", "todo"}], "changes": [{"id", "what", "before", "now"}]}
+    deck_meta = Column(JSON, nullable=True)
 
 
 class ExamTicket(Base):
@@ -514,6 +518,22 @@ class ExamTicket(Base):
     node_ids = Column(JSON, nullable=False, default=list)  # темы графа, нужные для ответа
     status = Column(String(16), nullable=False, default="pending")  # pending | ok | missing | skipped
     card_id = Column(Integer, ForeignKey("cards.id", ondelete="SET NULL"), nullable=True)
+    changes = Column(JSON, nullable=True)                # готовая колода: id изменений («⚡»), которые затрагивают билет
+
+
+class ClientRequest(Base):
+    """Идемпотентность записей с телефона: клиент присылает свой id запроса, повторная отправка (после обрыва связи)
+    не записывается второй раз. Живёт недолго: старые записи чистятся (см. client_requests.purge_old)."""
+    __tablename__ = "client_requests"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_id", name="uq_client_requests_user_client"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    client_id = Column(String(64), nullable=False)
+    kind = Column(String(24), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False, index=True)
 
 
 class LearningEvent(Base):

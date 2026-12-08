@@ -67,13 +67,9 @@ function pretestLog(choice, correct) {
         confidence: pt.confidence || null,
         time_ms: Math.max(0, Date.now() - pt.startedAt)
     };
-    // Журнал не должен задерживать урок: отправка в фоне, сбой сети не мешает учиться
+    // Журнал не должен задерживать урок и не теряться: запись идёт через очередь (повтор при сбое сети, без дублей)
     try {
-        apiFetch(`/api/path/node/${lessonState.nodeId}/pretest`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        }).catch(e => console.warn('Не удалось записать ответ предтеста:', e));
+        queueRequest(`/api/path/node/${lessonState.nodeId}/pretest`, body);
     } catch (e) {
         console.warn('Не удалось записать ответ предтеста:', e);
     }
