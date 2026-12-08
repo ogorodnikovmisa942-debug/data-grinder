@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from app.core.timeutil import get_user_timezone, local_now
 from app.database.models import Card, KnowledgeNode, NodeProgress, ReviewLog, Source
+from app.services import lesson_paragraphs
 from app.services.exam_prep import create_ready_plan
 from app.services.knowledge_path import DECK_SOURCE_KIND, INTRO_KEY, find_duplicate_source, normalize_subject, save_learning_path
 
@@ -140,7 +141,7 @@ def topic_pretest(t: dict) -> dict | None:
 
 
 def topic_lesson(t: dict) -> dict:
-    """Урок темы без ИИ: экран «о чём билет» и по экрану на тезис эталонного ответа; претест — вопросом урока
+    """Урок темы без ИИ: экран «о чём билет» и абзацы из тезисов эталонного ответа; претест — вопросом урока
     (приложение задаёт первый вопрос до урока как «угадай» и повторяет в конце)."""
     if t.get("outline"):
         intro = f"{t.get('label') or 'Билет'} {t['n']}. {t['title']}. {t.get('summary') or ''}"
@@ -151,7 +152,10 @@ def topic_lesson(t: dict) -> dict:
     screens = screens[:MAX_LESSON_SCREENS]
     if len(screens) > 1:
         screens[-1]["emo"] = "happy"
-    return {"screens": screens, "check": [pretest_check(p) for p in (t.get("pretest") or [])[:2]]}
+    lesson = {"screens": screens, "check": [pretest_check(p) for p in (t.get("pretest") or [])[:2]]}
+    # Связный текст вместо «по тезису на экран»; факты карточек, которых в тезисах нет, вписываются прозой
+    cards = [{"id": c.get("id"), "text": c["text"], "translation": c["translation"]} for c in t.get("cards") or []]
+    return lesson_paragraphs.paragraphize(lesson, cards)
 
 
 def intro_lesson(deck: dict) -> dict | None:

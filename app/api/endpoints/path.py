@@ -11,7 +11,7 @@ from app.core.auth import get_current_user_id
 from app.core.config import settings
 from app.database.models import KnowledgeNode, Card, LearningEvent, LearnerContext, utc_now
 from app.database.session import get_db
-from app.services import lesson_flow
+from app.services import lesson_flow, lesson_paragraphs
 from app.services.client_requests import already_done, commit_once
 from app.services.knowledge_path import (
     get_path_state, is_node_open, complete_lesson, fact_texts, next_path_step, get_day_plan, get_today_summary,
@@ -147,6 +147,10 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     # «compressed» сжимается без ИИ. Исходный урок в базе не меняется.
     variant = lesson_flow.assign_variant(current_user, node.id)
     cards = [] if is_intro else await _node_cards(db, current_user, node.id)
+    if not is_intro and lesson_paragraphs.needs_rebuild(node.lesson) and await subject_from_deck(db, current_user, node.subject):
+        # Колода, загруженная до перехода на абзацы: пересобираем урок из тех же тезисов (прогресс хранится отдельно)
+        node.lesson = lesson_paragraphs.paragraphize(node.lesson, cards)
+        await db.commit()
     lesson = lesson_flow.present_lesson(node.lesson, cards, variant, seed=str(node.id), convert=not is_intro)
     learner = _context_dict(await get_learner_context(db, current_user, node.subject))
     from_deck = await subject_from_deck(db, current_user, node.subject)

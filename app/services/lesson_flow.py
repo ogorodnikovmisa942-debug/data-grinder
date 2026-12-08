@@ -228,7 +228,8 @@ def present_lesson(lesson: dict | None, cards: list | None = None, variant: str 
             s.pop("ask", None)
         if variant == "compressed" and s["say"]:
             s["say"] = compress_text(s["say"], 0.5, protect)
-        chunks = split_long_text(s["say"]) or [s["say"]]
+        # Урок-абзацы (колода): текст не режем на строки, абзац читается целиком
+        chunks = [s["say"]] if out.get("para") else (split_long_text(s["say"]) or [s["say"]])
         s["say"] = chunks[0]
         screens.append(s)
         for extra in chunks[1:]:
