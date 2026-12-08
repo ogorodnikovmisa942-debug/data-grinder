@@ -176,6 +176,13 @@ window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
 // confirm() остаётся системным: там нужен ответ пользователя.
 // ============================================================================
+// Название предмета в канонической форме, как на сервере (graph_service.canonical_subject_text): «/» и «\\» → «-», «?» и «#» убираются,
+// пробелы схлопываются. Источник истины — сервер; это лишь чтобы адрес запроса не ломался.
+window.normalizeSubjectName = function(value) {
+    return String(value == null ? '' : value).normalize('NFC')
+        .replace(/\s*[\/\\]\s*/g, '-').replace(/[?#]/g, '')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+};
 window.nativeAlert = window.alert.bind(window);
 window.showToast = function(message, kind = 'info') {
     try {
@@ -797,11 +804,12 @@ window.detectCardDomain = function(card) {
     const hasPinyinCue = /(пиньин|pinyin|тон|tone|hsk)/i.test(sec);
     const isLanguage = hasHanzi || hasKana || hasHangul || langSubMatch || hasPinyinCue;
 
-    const isLaw = !isLanguage && (
+    const isQuestionDeckCard = /^(?:вопрос|билет)\s+\d+$/i.test(sec.trim());   // карточки колоды вопросов: свои подписи, без «НОРМА»
+    const isLaw = !isLanguage && !isQuestionDeckCard && (
         /(law|право|гк\b|ук\b|апк\b|гпк\b|упк\b|коап|конст|суд|юрис|арбитраж|кодекс)/i.test(sub)
         || /(?:^|[\s(])(ст\.|ч\.\s*\d+|п\.\s*\d+|гк\s*рф|ук\s*рф|апк\s*рф|гпк\s*рф|фз\s*№|конституц|правовая\s+норма|законодатель)/i.test(q + ' ' + sec + ' ' + trans)
     );
-    const isStem = !isLanguage && !isLaw && (
+    const isStem = !isLanguage && !isLaw && !isQuestionDeckCard && (
         /(phys|math|chem|bio|info|code|alg|calc|geom|mech|физ|хим|мат|инф|програм|алг|геом|механ)/i.test(sub)
         || /[=≈≤≥∑∫÷±→↔]/.test(sec)
         || /(формула|единица|СИ:|Дж|Вт|кг\/м|м\/с|моль|Ом)/i.test(sec + ' ' + trans)
@@ -3704,7 +3712,7 @@ async function requestMoveCard(cardId) {
     const targetSubject = prompt(promptMessage);
     
     if (!targetSubject) return; 
-    const cleanTarget = targetSubject.trim().toLowerCase();
+    const cleanTarget = window.normalizeSubjectName(targetSubject);
 
     if (!options.includes(cleanTarget)) {
         alert("Указан неверный или несуществующий код предмета.");
@@ -4112,7 +4120,7 @@ window.onImportSubjectChange = function(event) {
 };
 
 window.onStagingSubjectChange = function(event) {
-    stagingSubject = event.target.value.trim().toLowerCase();
+    stagingSubject = window.normalizeSubjectName(event.target.value);
     const titleEl = document.getElementById('staging-topic-title');
     if (titleEl) titleEl.textContent = `${subjectLabel(stagingSubject)} · ${stagingTheme}`;
 };
@@ -4133,7 +4141,7 @@ function getSelectedImportSubject() {
         const newSubInp = document.getElementById('import-new-subject-input');
         targetSubject = newSubInp ? newSubInp.value.trim() : '';
     }
-    return (targetSubject || '').trim().toLowerCase();
+    return window.normalizeSubjectName(targetSubject);
 }
 
 async function loadDynamicSubjects() {
@@ -5048,6 +5056,9 @@ window.handleFileUpload = async function(event) {
         }
 
         const data = await response.json();
+        if (response.ok && Array.isArray(data.warnings) && data.warnings.length) {
+            data.warnings.forEach(w => window.showToast(w, 'error'));   // часть файлов не прочитана: остальные загружены
+        }
         if (response.ok && data.status === 'queued') {
             keepActiveBar = window.handleQueuedJob ? window.handleQueuedJob(data, statusEl) : false;
         } else if (response.ok && data.status === 'staging') {
@@ -6902,7 +6913,7 @@ window.closeSubjectRenameModal = function() {
 
 window.submitSubjectRename = async function() {
     const oldSub = (document.getElementById('rename-old-subject')?.value || '').trim().toLowerCase();
-    const newSub = (document.getElementById('rename-new-input')?.value || '').trim().toLowerCase();
+    const newSub = window.normalizeSubjectName(document.getElementById('rename-new-input')?.value);
     
     if (!oldSub || !newSub) {
         alert("Название предмета не может быть пустым.");
@@ -13418,7 +13429,7 @@ async function previewOpenQuestions() {
 
 window.importOpenQuestions = async function() {
     const btn = document.getElementById('oq-import-btn');
-    const subject = (document.getElementById('oq-subject')?.value || '').trim().toLowerCase();
+    const subject = window.normalizeSubjectName(document.getElementById('oq-subject')?.value);
     const title = (document.getElementById('oq-title')?.value || '').trim() || 'Вопросы';
     const text = (document.getElementById('oq-text')?.value || '').trim();
     if (!subject || !text) return;
@@ -13802,7 +13813,7 @@ function showExamError(message) {
 // Предмет из поля ввода (или текущий); пусто — не выбран
 function examSubjectValue() {
     const el = document.getElementById('exam-subject-name');
-    const v = el ? el.value.trim().toLowerCase() : '';
+    const v = el ? window.normalizeSubjectName(el.value) : '';
     return v || examUi.subject || '';
 }
 

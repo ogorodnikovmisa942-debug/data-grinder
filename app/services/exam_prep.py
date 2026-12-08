@@ -43,10 +43,11 @@ PACE_DAYS = 7               # по скольким последним дням 
 SIMULATOR_SECONDS = 900     # время на билет в симуляторе: 15 минут
 REMINDER_MAX_DAYS = 60      # напоминаем о приближающемся экзамене не раньше чем за два месяца
 
-_BULLET_OR_ANSWER = re.compile(r"^\s*(?:[-•*–]\s+|ответ\s*[:.)]|a\s*[:.)])", re.IGNORECASE)
-_ANSWER_MARK = re.compile(r"^\s*(?:ответ|a)\s*[:.)]\s*", re.IGNORECASE)
+_BULLET_OR_ANSWER = re.compile(r"^\s*(?:[-•*–]\s+|ответ\s*[:.)]|a\s*[:)])", re.IGNORECASE)
+_ANSWER_MARK = re.compile(r"^\s*(?:ответ\s*[:.)]|a\s*[:)])\s*", re.IGNORECASE)
 _NUMBERED_LINE = re.compile(r"^\s*(?:билет\s*(?:№\s*)?\d+|№?\s*\d+\s*[.)])", re.IGNORECASE)
-_TICKET_PREFIX = re.compile(r"^\s*(?:билет\s*(?:№\s*)?\d+\s*[.):-]?\s*|№?\s*\d+\s*[.)]\s*|вопрос\s*[:.)]\s*)", re.IGNORECASE)
+_TICKET_START = re.compile(r"^\s*(?:(?:билет|вопрос)\s*(?:№\s*)?\d+(?!\d)|№?\s*\d+\s*[.)](?=\s|$))", re.IGNORECASE)
+_TICKET_PREFIX = re.compile(r"^\s*(?:(?:билет|вопрос)\s*(?:№\s*)?\d+\s*[.):-]?\s*|№?\s*\d+\s*[.)]\s*|вопрос\s*[:.)]\s*)", re.IGNORECASE)
 
 
 def ticket_card_filter():
@@ -56,13 +57,48 @@ def ticket_card_filter():
 
 def _free_text_answers(blocks: list[str]) -> bool:
     """Блоки «вопрос + ответ обычным текстом» без пунктов и меток: больше одного блока и в большинстве под первой строкой
-    есть текст, не похожий на следующий пронумерованный вопрос."""
+    есть текст, не похожий на следующий пронумерованный вопрос. Один блок — только пара «Вопрос?» + текст без вопросительного знака."""
     multi = 0
     for b in blocks:
         lines = [l for l in b.split("\n") if l.strip()]
-        if len(lines) > 1 and not _NUMBERED_LINE.match(lines[1]):
+        if len(lines) > 1 and not _TICKET_START.match(lines[1]):
             multi += 1
+    if len(blocks) == 1:
+        lines = [l.strip() for l in blocks[0].split("\n") if l.strip()]
+        return len(lines) > 1 and lines[0].endswith("?") and not lines[1].endswith("?") and not _TICKET_START.match(lines[1])
     return len(blocks) >= 2 and multi >= 2 and multi * 2 >= len(blocks)
+
+
+_INLINE_NUM = re.compile(r"(?:^|\s)(\d{1,3})[.)]\s+(?=\S)")
+
+
+def _split_inline_numbers(line: str) -> list[str]:
+    """«1. A? 2. B? 3. C» в одну строку → три строки. Режем только если номера идут подряд, начиная с начала строки."""
+    marks = list(_INLINE_NUM.finditer(line))
+    if len(marks) < 2 or marks[0].start() != 0 and line[:marks[0].start()].strip():
+        return [line]
+    nums = [int(m.group(1)) for m in marks]
+    if any(b != a + 1 for a, b in zip(nums, nums[1:])):
+        return [line]
+    cuts = [m.start() if line[m.start()].isdigit() else m.start() + 1 for m in marks] + [len(line)]
+    return [line[a:b].strip() for a, b in zip(cuts, cuts[1:]) if line[a:b].strip()]
+
+
+def _numbered_segments(lines: list[str]) -> list[list[str]]:
+    """Строки блока → сегменты, каждый начинается пронумерованной строкой («1.», «Билет 2», «Вопрос 3»)."""
+    segs: list[list[str]] = []
+    for l in lines:
+        if _TICKET_START.match(l) or not segs:
+            segs.append([l])
+        else:
+            segs[-1].append(l)
+    return segs
+
+
+def _item_from_lines(lines: list[str]) -> dict | None:
+    q = _TICKET_PREFIX.sub("", lines[0], count=1).strip()
+    answer = "\n".join([_ANSWER_MARK.sub("", lines[1], count=1)] + lines[2:]).strip() if len(lines) > 1 else ""
+    return {"question": q[:500], "answer": answer[:3000]} if len(q) >= 3 else None
 
 
 def parse_ticket_list(blob: str, allow_free_text: bool = False) -> list[dict]:
@@ -71,34 +107,42 @@ def parse_ticket_list(blob: str, allow_free_text: bool = False) -> list[dict]:
     разделённые пустой строкой (как в «Своих вопросах»). Блочный формат узнаём по ответу под вопросом:
     пункты списка или метка «Ответ:». allow_free_text — ещё и ответ обычным текстом без меток (для предмета без книги,
     где иначе вопросы не с чем сопоставлять); с книгой такой текст остаётся списком вопросов.
+    Пронумерованный список («1.», «Билет 2», «Вопрос 3») делится по номерам, пустые строки не нужны: непронумерованные строки
+    под номером — ответ этого билета.
     """
     text = (blob or "").replace("\r\n", "\n").strip()
+    text = "\n".join(part for line in text.split("\n") for part in _split_inline_numbers(line))
     blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
     has_answers = any(
         len(lines) > 1 and any(_BULLET_OR_ANSWER.match(l) for l in lines[1:])
         for lines in ([l for l in b.split("\n") if l.strip()] for b in blocks)
     ) or (allow_free_text and _free_text_answers(blocks))
-    if has_answers:
-        # Блок: первая строка — билет, остальное — эталон (метки «Вопрос:»/«Ответ:» не обязательны)
-        items = []
-        for b in blocks:
-            lines = [l.strip() for l in b.split("\n") if l.strip()]
-            q = _TICKET_PREFIX.sub("", lines[0], count=1).strip()
-            answer = "\n".join([_ANSWER_MARK.sub("", lines[1], count=1)] + lines[2:]).strip() if len(lines) > 1 else ""
-            if len(q) >= 3:
-                items.append({"question": q[:500], "answer": answer[:3000]})
-    else:
-        items = []
-        for line in text.split("\n"):
-            q = _TICKET_PREFIX.sub("", line.strip(), count=1).strip(" \t-–•")
-            if len(q) >= 3:
-                items.append({"question": q[:500], "answer": ""})
-    seen, unique = set(), []
+    items = []
+    for b in blocks:
+        lines = [l.strip() for l in b.split("\n") if l.strip()]
+        if any(_TICKET_START.match(l) for l in lines):
+            segments = _numbered_segments(lines)
+        elif has_answers:
+            segments = [lines]          # блок: первая строка — билет, остальное — эталон (метки «Вопрос:»/«Ответ:» не обязательны)
+        else:
+            segments = [[l] for l in lines]
+        for seg in segments:
+            it = _item_from_lines(seg)
+            if it:
+                items.append(it)
+    by_key: dict[str, dict] = {}
+    answers_seen: dict[str, set[str]] = {}
+    unique = []
     for it in items:
         key = it["question"].lower()
-        if key not in seen:
-            seen.add(key)
+        first = by_key.get(key)
+        if first is None:
+            by_key[key] = it
+            answers_seen[key] = {it["answer"]}
             unique.append(it)
+        elif it["answer"] and it["answer"] not in answers_seen[key]:
+            answers_seen[key].add(it["answer"])
+            first["answer"] = (first["answer"] + "\n" + it["answer"]).strip()[:3000]   # второй ответ на тот же вопрос не теряем
     return unique[:MAX_TICKETS]
 
 

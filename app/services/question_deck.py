@@ -19,7 +19,13 @@ TITLE_CHARS = 80
 DEFAULT_DAYS = 14
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
-_ABBREVIATIONS = ("т.е.", "т.д.", "т.п.", "т.к.", "т.н.", "др.", "пр.", "см.", "напр.", "гг.", "г.", "ст.", "п.", "им.", "проф.")
+THESIS_CHARS = 300
+# Сокращения, после которых точка не конец предложения. Сравнивается последнее слово целиком («режим.» ≠ «им.»).
+_ABBREVIATIONS = frozenset({"т.е.", "т.к.", "т.н.", "напр.", "см.", "ст.", "п.", "им.", "проф.", "рис.", "табл."})
+# Эти же сокращения нередко заканчивают предложение («… и т.д. Далее …»): склеиваем, только если дальше не заглавная буква.
+_WEAK_ABBREVIATIONS = frozenset({"т.д.", "т.п.", "др.", "пр.", "гг.", "г.", "н.э.", "тыс.", "млн.", "млрд.", "руб.", "коп.", "кв.", "км."})
+_SPACED_ABBREVIATIONS = {"т.": ("д.", "е.", "п.", "к.", "н."), "н.": ("э.",)}     # «т. д.», «т. е.», «н. э.»
+_INITIAL = re.compile(r"^[A-ZА-ЯЁ]\.$")
 
 
 def deck_id_for(subject: str) -> str:
@@ -40,13 +46,37 @@ def short_title(question: str, limit: int = TITLE_CHARS) -> str:
     return (cut or q[:limit]) + "…"
 
 
+def _ends_with_abbreviation(fragment: str, following: str = "") -> bool:
+    """Заканчивается ли fragment сокращением (или инициалом), после которого following — продолжение того же предложения."""
+    tokens = fragment.split()
+    if not tokens:
+        return False
+    last = tokens[-1].lower()
+    if len(tokens) > 1 and last in _SPACED_ABBREVIATIONS.get(tokens[-2].lower(), ()):
+        last = tokens[-2].lower() + last                                  # «т. е.» → «т.е.»
+    nxt = following.strip()
+    if last in _ABBREVIATIONS or _INITIAL.match(tokens[-1]):
+        return True
+    if last in _WEAK_ABBREVIATIONS:
+        return bool(nxt) and not nxt[0].isupper()
+    return bool(nxt) and nxt.split()[0].lower() in _SPACED_ABBREVIATIONS.get(last, ())
+
+
+def _cut_words(text: str, limit: int = THESIS_CHARS) -> str:
+    """Обрезка по границе слова с многоточием, если текст длиннее limit."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(None, 1)[0].rstrip(" ,;:-—–") if " " in text[:limit] else text[:limit]
+    return cut + "…"
+
+
 def _sentences(text: str) -> list[str]:
     parts: list[str] = []
     for piece in _SENTENCE_SPLIT.split(text or ""):
         piece = piece.strip()
         if not piece:
             continue
-        if parts and parts[-1].lower().endswith(_ABBREVIATIONS):   # «т.е. …», «ст. 5»: точка не конец предложения
+        if parts and _ends_with_abbreviation(parts[-1], piece):   # «т.е. …», «ст. 5», «А. С. Пушкин»: точка не конец предложения
             parts[-1] = f"{parts[-1]} {piece}"
         else:
             parts.append(piece)
@@ -82,7 +112,7 @@ def answer_theses(answer: str, max_free: int = MAX_THESES) -> list[dict]:
             grouped.append(" ".join(merged[pos:pos + take]))
             pos += take
         merged = grouped
-    merged = [m[:300] for m in merged if m] or [answer[:300]]
+    merged = [_cut_words(m) for m in merged if m] or [_cut_words(answer)]
     return [{"text": m, "variants": [], "weight": 1.0} for m in merged]
 
 

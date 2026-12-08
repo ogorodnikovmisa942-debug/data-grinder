@@ -14,7 +14,7 @@ import re
 from sqlalchemy import select, delete, func, case, or_, update
 
 from app.core.timeutil import user_day_start, get_user_timezone, local_now, streak_days
-from app.services.graph_service import get_all_subject_aliases
+from app.services.graph_service import get_all_subject_aliases, normalize_subject
 
 from app.database.models import (
     Card, Phrase, ReviewLog, PracticeItem, PracticeSessionLog, KnowledgeNode, KnowledgeEdge, NodeProgress,
@@ -52,10 +52,6 @@ def merge_facts(existing, new: list[str], source_id: int | None) -> list[dict]:
         out.append({"t": text, "s": source_id})
         seen.append(words)
     return out
-
-
-def normalize_subject(subject: str) -> str:
-    return (subject or "").strip().lower() or "general"
 
 
 async def generated_path_stats(db, user_id: str, subject: str) -> dict:

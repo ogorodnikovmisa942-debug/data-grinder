@@ -169,12 +169,26 @@ def job_options(depth: str | None, source_kind: str | None, granularity_mode: st
     return d, (k if k in KINDS else None)
 
 
+SUBJECT_NAME_CHARS = 40
+
+
 def default_subject(name: str) -> str:
     """Предмет не выбран — называем его по файлу или первой строке текста: на один ввод меньше до первой карточки."""
     base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", (name or "").strip())
     base = re.sub(r"[_\-.=]+", " ", base)
-    base = re.sub(r"\s+", " ", base).strip()[:40].strip()
-    return base.lower() or "новый предмет"
+    base = re.sub(r"\s+", " ", base).strip()
+    if len(base) > SUBJECT_NAME_CHARS:      # обрезаем по границе слова, а не посреди него
+        head = base[:SUBJECT_NAME_CHARS + 1]
+        base = head.rsplit(" ", 1)[0] if " " in head else base[:SUBJECT_NAME_CHARS]
+    return base.strip().lower() or "новый предмет"
+
+
+def unread_files_warnings(failed: list[str]) -> list[str]:
+    """Предупреждение о файлах, которые не удалось прочитать: остальные при этом загружены."""
+    if not failed:
+        return []
+    names = ", ".join(f"«{n}»" for n in dict.fromkeys(failed))
+    return [f"Не удалось прочитать: {names}. Остальные файлы загружены."]
 
 
 def _normalize_assoc_preference(value: str | None) -> str | None:
@@ -246,10 +260,11 @@ async def import_raw_text(
     if not payload.text.strip(): 
         return {"status": "error", "message": "Входящий текст пуст."}
     
-    target_sub = resolve_subject_alias(payload.subject.strip().lower())
+    target_sub = payload.subject.strip()
     if not target_sub:
         first_line = next((l.strip() for l in payload.text.strip().split("\n") if l.strip() and not l.strip().startswith(("===", "---"))), "")
-        target_sub = resolve_subject_alias(default_subject(first_line))
+        target_sub = default_subject(first_line)
+    target_sub = resolve_subject_alias(target_sub)
 
     target = await resolve_import_target(db, current_user, target_sub, payload.text, payload.confirm_replace)
     depth, source_kind = job_options(payload.depth, payload.source_kind, payload.granularity_mode)
@@ -370,8 +385,7 @@ async def import_file_at_code_level(
     if len(upload_list) > settings.MAX_IMPORT_FILES:
         raise HTTPException(status_code=413, detail=f"Слишком много файлов за раз (максимум {settings.MAX_IMPORT_FILES}).")
 
-    target_sub = resolve_subject_alias(str(form.get("subject", "")).strip().lower()) or \
-        resolve_subject_alias(default_subject(upload_list[0].filename or ""))
+    target_sub = resolve_subject_alias(str(form.get("subject", "")).strip() or default_subject(upload_list[0].filename or ""))
 
     density = str(form.get("density", "medium"))
     volume = str(form.get("volume", "auto"))
@@ -385,6 +399,7 @@ async def import_file_at_code_level(
     all_cards: list[dict] = []
     all_extracted_texts: list[str] = []
     file_titles: list[str] = []
+    failed_files: list[str] = []
 
     for up_file in upload_list:
         filename = (up_file.filename or "file").lower()
@@ -396,6 +411,8 @@ async def import_file_at_code_level(
                 detail=f"Файл «{up_file.filename}» больше {settings.MAX_IMPORT_FILE_BYTES // (1024 * 1024)} МБ.",
             )
         extracted_text = ""
+        cards_before = len(all_cards)
+        failed_before = len(failed_files)
 
         # 1. Формат PDF: извлечение через pypdf
         if filename.endswith(".pdf"):
@@ -406,6 +423,7 @@ async def import_file_at_code_level(
                 raise
             except Exception as e:
                 print(f"[WARN] Ошибка чтения PDF {up_file.filename}: {e}")
+                failed_files.append(up_file.filename or "файл")
 
         # 2. Формат CSV / TSV: прямой парсинг
         elif filename.endswith(".csv") or filename.endswith(".tsv"):
@@ -425,6 +443,7 @@ async def import_file_at_code_level(
                         })
             except Exception as e:
                 print(f"[WARN] Ошибка чтения CSV {up_file.filename}: {e}")
+                failed_files.append(up_file.filename or "файл")
 
         # 2а. Колода Anki (.apkg): готовые карточки, ИИ не нужен
         elif filename.endswith(".apkg"):
@@ -440,6 +459,7 @@ async def import_file_at_code_level(
                 extracted_text = contents.decode("utf-8-sig", errors="ignore")
             except Exception as e:
                 print(f"[WARN] Ошибка чтения TXT {up_file.filename}: {e}")
+                failed_files.append(up_file.filename or "файл")
 
         # 4. Формат DOCX
         elif filename.endswith(".docx"):
@@ -460,6 +480,7 @@ async def import_file_at_code_level(
                 print(f"[DOCX Import] {up_file.filename}: извлечено {len(doc_paragraphs)} параграфов ({len(extracted_text)} знаков).")
             except Exception as e:
                 print(f"[WARN] Ошибка чтения DOCX {up_file.filename}: {e}")
+                failed_files.append(up_file.filename or "файл")
 
         # 5. Формат PPTX
         elif filename.endswith(".pptx"):
@@ -478,6 +499,7 @@ async def import_file_at_code_level(
                 print(f"[PPTX Import] {up_file.filename}: извлечено {len(slides_text)} слайдов ({len(extracted_text)} знаков).")
             except Exception as e:
                 print(f"[WARN] Ошибка чтения PPTX {up_file.filename}: {e}")
+                failed_files.append(up_file.filename or "файл")
 
         # 6. Книжные форматы: EPUB, FB2, ODT, HTML
         elif filename.endswith(BOOK_FORMATS):
@@ -492,6 +514,8 @@ async def import_file_at_code_level(
                 f"Формат «{up_file.filename}» не поддерживается. Подойдут PDF, Word (DOCX), EPUB, FB2, ODT, HTML, "
                 "PowerPoint (PPTX), TXT/MD, CSV и колоды Anki. Старый .doc и .djvu сохраните в PDF или DOCX."))
 
+        if not extracted_text.strip() and len(all_cards) == cards_before and len(failed_files) == failed_before:
+            failed_files.append(up_file.filename or "файл")     # прочитался, но текста нет (скан без текстового слоя, пустой файл)
         if extracted_text.strip():
             all_extracted_texts.append(f"=== ДОКУМЕНТ: {up_file.filename} ===\n" + extracted_text.strip())
 
@@ -540,7 +564,8 @@ async def import_file_at_code_level(
             "is_immediate": is_immediate,
             "is_offpeak": is_offpeak,
             "ai_payer": payer,
-            "message": msg
+            "message": msg,
+            "warnings": unread_files_warnings(failed_files),
         }
 
     if all_cards:
@@ -549,7 +574,8 @@ async def import_file_at_code_level(
         created, clean_sub, clean_title = await save_cards_to_database(
             cards_data=all_cards, subject_slug=target_sub, phrase_title=theme_name, user_id=current_user, db=db)
         await db.commit()
-        return {"status": "success", "cards_count": created, "subject": clean_sub, "theme": clean_title}
+        return {"status": "success", "cards_count": created, "subject": clean_sub, "theme": clean_title,
+                "warnings": unread_files_warnings(failed_files)}
 
     raise HTTPException(status_code=400, detail="Не удалось извлечь текст из переданных файлов.")
 

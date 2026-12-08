@@ -106,7 +106,7 @@ async function previewOpenQuestions() {
 
 window.importOpenQuestions = async function() {
     const btn = document.getElementById('oq-import-btn');
-    const subject = (document.getElementById('oq-subject')?.value || '').trim().toLowerCase();
+    const subject = window.normalizeSubjectName(document.getElementById('oq-subject')?.value);
     const title = (document.getElementById('oq-title')?.value || '').trim() || 'Вопросы';
     const text = (document.getElementById('oq-text')?.value || '').trim();
     if (!subject || !text) return;
