@@ -91,6 +91,8 @@ class Card(Base):
     user_analogy = Column(JSON, nullable=True)                      # {"text", "breaks", "checked", "at"}
     # Готовые колоды: карточка про то, что изменилось в законодательстве («⚡»); значение — id изменения из колоды
     change_id = Column(String(40), nullable=True, index=True)
+    # Пометки пользователя: список кодов «flash» (⚡ изменилось), «star» (★ важно); change_id тоже считается «flash»
+    marks = Column(JSON, nullable=True)
 
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")
@@ -519,6 +521,7 @@ class ExamTicket(Base):
     status = Column(String(16), nullable=False, default="pending")  # pending | ok | missing | skipped
     card_id = Column(Integer, ForeignKey("cards.id", ondelete="SET NULL"), nullable=True)
     changes = Column(JSON, nullable=True)                # готовая колода: id изменений («⚡»), которые затрагивают билет
+    marks = Column(JSON, nullable=True)                  # пометки пользователя: «flash», «star»
 
 
 class ClientRequest(Base):

@@ -1100,7 +1100,7 @@ async function fetchActiveSession(mode = 'mixed') {
         currentSessionMode = mode;
         const run = (window.pathRun && window.pathRun.active) ? window.pathRun.sessionQuery() : null;
         const targetSub = run ? run.subject : currentSubject;
-        const runParams = (run ? run.params : '') + (typeof examOnlyChanges === 'function' && examOnlyChanges(targetSub) ? '&only_changes=true' : '');
+        const runParams = (run ? run.params : '') + (typeof examMarksParam === 'function' ? examMarksParam(targetSub) : '');
         const response = await apiFetch(`/api/session?subject=${encodeURIComponent(targetSub)}&mode=${mode}${runParams}`);
         if (!response.ok) {
             console.error("[Data Grinder] Сбой ответа сессии:", response.status);
@@ -1282,10 +1282,31 @@ function cardIsFresh(card) {
     return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
 }
 
+// Пометки карточки: «⚡ изменилось» и «★ важно»; идут через очередь с client_id, как ответы
+const CARD_MARK_TITLE = { flash: '⚡ изменилось', star: '★ важно' };
+
+function cardMarksHTML(card) {
+    if (!card || !card.id) return '';
+    const marks = card.marks || [];
+    return `<div class="card-marks" data-no-swipe>${['flash', 'star'].map(k =>
+        `<button type="button" data-no-swipe class="${marks.includes(k) ? 'on' : ''}" aria-pressed="${marks.includes(k)}" onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')">${CARD_MARK_TITLE[k]}</button>`).join('')}</div>`;
+}
+
+window.toggleCardMark = function(cardId, mark) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    const had = (card.marks || []).includes(mark);
+    card.marks = had ? card.marks.filter(m => m !== mark) : [...(card.marks || []), mark];
+    document.querySelectorAll('.card-marks').forEach(el => { el.outerHTML = cardMarksHTML(card); });
+    if (typeof triggerHaptic === 'function') triggerHaptic('light');
+    if (typeof examSetMark === 'function') examSetMark('card', cardId, mark, !had);
+    else queueRequest(`/api/card/${cardId}/mark`, { mark, on: !had });
+};
+
 function renderCardUnderstanding(card) {
     const el = document.getElementById('card-understanding');
     if (!el) return;
-    const html = `${cardAnalogyHTML(card)}${cardIsFresh(card) ? cardOwnToolsHTML(card) : ''}`;
+    const html = `${cardAnalogyHTML(card)}${cardIsFresh(card) ? cardOwnToolsHTML(card) : ''}${cardMarksHTML(card)}`;
     el.innerHTML = html;
     el.classList.toggle('hidden', !html.trim());
 }
@@ -1488,7 +1509,7 @@ function renderIntroductionCard(card) {
 
     let catEmo = 'idle', catText = '';
     if (phase === 0) {
-        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: false }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: false }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card) + cardMarksHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <button onclick="event.stopPropagation(); advanceIntroduction()" class="intro-btn intro-btn-primary">
                 <span class="material-symbols-outlined">quiz</span><span>Проверить себя</span>
@@ -1508,7 +1529,7 @@ function renderIntroductionCard(card) {
         catEmo = 'think';
         catText = card._retry ? TRAIN_CAT_LINES.retry : (card.node_id ? TRAIN_CAT_LINES.askPath : TRAIN_CAT_LINES.ask);
     } else {
-        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: true }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: true }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card) + cardMarksHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <div class="intro-grade">
                 <button onclick="event.stopPropagation(); window.failIntroduction()" class="intro-btn intro-btn-again">

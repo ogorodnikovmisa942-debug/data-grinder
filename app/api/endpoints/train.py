@@ -19,6 +19,8 @@ from app.services.graph_service import resolve_subject_alias, get_all_subject_al
 from app.services.card_db_sync import get_user_experiment_status, is_admin_or_dev
 from app.services.knowledge_path import unlocked_node_ids_subquery
 from app.services.exam_prep import ticket_card_filter, exam_session_cards, TICKET_ANSWER_TYPE
+from app.services.marks import MARKS, card_marks, card_marks_clause, parse_marks, set_mark
+from app.services.client_requests import already_done, commit_once
 from datetime import datetime, timedelta, timezone
 
 router = APIRouter()
@@ -107,7 +109,8 @@ async def get_session_cards(
     due_only: Annotated[bool, Query(description="Заучивание — только карточки, у которых подошёл срок")] = False,
     exam_plan: Annotated[Optional[int], Query(description="Режим экзамена: карточки билетов этого плана")] = None,
     exam_drill: Annotated[bool, Query(description="Режим экзамена: прогон уже отвеченных билетов")] = False,
-    only_changes: Annotated[bool, Query(description="Готовые колоды: только карточки «⚡ изменилось»")] = False,
+    only_changes: Annotated[bool, Query(description="Прежнее имя фильтра marks=flash: только карточки «⚡ изменилось»")] = False,
+    marks: Annotated[str, Query(description="Только отмеченные: flash (⚡ изменилось), star (★ важно) или оба через запятую")] = "",
     current_user: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db)
 ):
@@ -118,6 +121,7 @@ async def get_session_cards(
         subject = active_sub or "all"
 
     now = utc_now()
+    mark_filter = parse_marks(marks, only_changes)
     
     # Проверяем участие в научном эксперименте
     is_participant, phase = await get_user_experiment_status(current_user, db)
@@ -147,8 +151,8 @@ async def get_session_cards(
     )
     if subject != 'all':
         review_stmt = review_stmt.filter(Card.subject.in_(sub_aliases))
-    if only_changes:
-        review_stmt = review_stmt.filter(Card.change_id.isnot(None))
+    if mark_filter:
+        review_stmt = review_stmt.filter(card_marks_clause(Card, mark_filter))
     # Сначала самые просроченные; внутри предмета темы чередуются ниже (interleaving)
     review_stmt = review_stmt.order_by(Card.next_review.asc(), Card.id.asc())
     review_res = await db.execute(review_stmt)
@@ -162,8 +166,8 @@ async def get_session_cards(
     )
     if subject != 'all':
         intra_stmt = intra_stmt.filter(Card.subject.in_(sub_aliases))
-    if only_changes:
-        intra_stmt = intra_stmt.filter(Card.change_id.isnot(None))
+    if mark_filter:
+        intra_stmt = intra_stmt.filter(card_marks_clause(Card, mark_filter))
     if due_only:
         intra_stmt = intra_stmt.filter(Card.next_review <= now)
     intra_stmt = intra_stmt.order_by(Card.next_review.asc(), Card.id.asc())
@@ -210,8 +214,8 @@ async def get_session_cards(
         )
         if subject != 'all':
             new_stmt = new_stmt.filter(Card.subject.in_(sub_aliases))
-        if only_changes:
-            new_stmt = new_stmt.filter(Card.change_id.isnot(None))
+        if mark_filter:
+            new_stmt = new_stmt.filter(card_marks_clause(Card, mark_filter))
         new_stmt = new_stmt.order_by(Card.lesson_flag.is_(None), Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(allowed_new_count)
         new_res = await db.execute(new_stmt)
         new_cards = new_res.scalars().all()
@@ -230,15 +234,15 @@ async def get_session_cards(
         )
         if subject != 'all':
             extra_stmt = extra_stmt.filter(Card.subject.in_(sub_aliases))
-        if only_changes:
-            extra_stmt = extra_stmt.filter(Card.change_id.isnot(None))
+        if mark_filter:
+            extra_stmt = extra_stmt.filter(card_marks_clause(Card, mark_filter))
         extra_stmt = extra_stmt.order_by(Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(extra_limit)
         extra_res = await db.execute(extra_stmt)
         new_cards = extra_res.scalars().all()
 
     if exam_plan is not None:
         # Режим экзамена: новые готовые билеты или прогон уже отвеченных (сначала самые шаткие)
-        full_pool = await exam_session_cards(db, current_user, exam_plan, drill=exam_drill, limit=limit_cards, only_changes=only_changes)
+        full_pool = await exam_session_cards(db, current_user, exam_plan, drill=exam_drill, limit=limit_cards, marks=mark_filter)
     elif mode == "new":
         # Режим "Учить новое": СТРОГО только новые карточки (state == 0), ни одной старой
         full_pool = new_cards
@@ -255,8 +259,8 @@ async def get_session_cards(
         cram_stmt = select(Card).filter(Card.user_id == current_user, Card.state.in_([1, 2, 3]), Card.is_suspended.isnot(True))
         if subject != 'all':
             cram_stmt = cram_stmt.filter(Card.subject.in_(sub_aliases))
-        if only_changes:
-            cram_stmt = cram_stmt.filter(Card.change_id.isnot(None))
+        if mark_filter:
+            cram_stmt = cram_stmt.filter(card_marks_clause(Card, mark_filter))
         cram_cards = (await db.execute(cram_stmt)).scalars().all()
         cram_done_today = set((await db.execute(
             select(ReviewLog.card_id).where(
@@ -431,7 +435,8 @@ async def get_session_cards(
             "lapses": lapses_count,
             "is_leech": lapses_count >= 4,
             "lesson_flag": c.lesson_flag,
-            "user_analogy": c.user_analogy
+            "user_analogy": c.user_analogy,
+            "marks": card_marks(c),
         })
     return result
 
@@ -448,6 +453,33 @@ async def get_next_train_session(
         active_sub = res.scalar()
         subject = active_sub or "all"
     return await get_session_cards(subject=subject, mode=mode, current_user=current_user, db=db)
+
+class CardMarkIn(BaseModel):
+    mark: str = Field(..., max_length=16)
+    on: bool = True
+    client_id: str | None = Field(None, max_length=64)   # повтор после обрыва связи не записывается дважды
+
+
+@router.post("/card/{card_id}/mark")
+async def mark_card(card_id: int, payload: CardMarkIn, current_user: str = Depends(get_current_user_id),
+                    db: AsyncSession = Depends(get_db)):
+    """Пометка карточки «⚡ изменилось» или «★ важно» (включить или снять). У карточки-билета пометка копируется на билет."""
+    if payload.mark not in MARKS:
+        raise HTTPException(status_code=400, detail="Неизвестная пометка")
+    card = (await db.execute(select(Card).where(Card.id == card_id, Card.user_id == current_user))).scalar_one_or_none()
+    if not card:
+        raise HTTPException(status_code=404, detail="Карточка не найдена")
+    if await already_done(db, current_user, payload.client_id):
+        return {"id": card.id, "marks": card_marks(card), "duplicate": True}
+    card.marks = set_mark(card.marks, payload.mark, payload.on) or None
+    if card.answer_type == TICKET_ANSWER_TYPE:
+        from app.database.models import ExamTicket
+        for t in (await db.execute(select(ExamTicket).where(ExamTicket.card_id == card.id, ExamTicket.user_id == current_user))).scalars().all():
+            t.marks = set_mark(t.marks, payload.mark, payload.on) or None
+    if not await commit_once(db, current_user, payload.client_id, "mark"):
+        return {"id": card.id, "marks": card_marks(card), "duplicate": True}
+    return {"id": card.id, "marks": card_marks(card)}
+
 
 # --- 2. СПИСОК ПРЕДМЕТОВ ТЕКУЩЕГО ПОЛЬЗОВАТЕЛЯ ---
 @router.get("/subjects")

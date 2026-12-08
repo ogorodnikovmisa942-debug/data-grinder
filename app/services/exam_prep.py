@@ -24,8 +24,10 @@ from app.database.models import (
     Card, Phrase, ReviewLog, KnowledgeNode, NodeProgress, ExamPlan, ExamTicket, PracticeSessionLog, utc_now,
 )
 from app.services.open_answer import points_from_bullets, derive_key_points
+from app.services.marks import MARKS, MARK_FLASH, MARK_STAR, ticket_marks, set_mark
 
 TICKET_ANSWER_TYPE = "exam_ticket"
+MARK_SIGNS = {MARK_FLASH: "⚡", MARK_STAR: "★"}
 EXAM_RESERVE_DAYS = 2       # последние дни перед экзаменом — прогон билетов
 TICKETS_PER_STEP = 5        # новых билетов за шаг занятия
 DRILL_PER_STEP = 8          # билетов в прогоне за шаг
@@ -210,7 +212,7 @@ async def _plan_phrase_id(db, plan: ExamPlan) -> int:
     return phrase.id
 
 
-async def run_plan_matching(plan_id: int, only_missing: bool = False) -> int:
+async def run_plan_matching(plan_id: int, only_missing: bool = False, keep_ready: bool = False) -> int:
     """Фоновая задача: ИИ сопоставляет билеты с графом, затем создаются карточки билетов.
     only_missing — повторный разбор только билетов «нет в книге» после добавления нового материала (план остаётся готовым;
     сбой ничего не портит). Возвращает, сколько билетов нашлось в курсе."""
@@ -228,6 +230,8 @@ async def run_plan_matching(plan_id: int, only_missing: bool = False) -> int:
         )).scalars().all()
         # Разбор идёт только по ещё не разобранным билетам: оплаченное прежней попыткой не оплачивается заново
         tickets = [t for t in tickets if t.status == ("missing" if only_missing else "pending")]
+        if keep_ready:
+            only_missing = True      # план остаётся готовым: сбой или нехватка лимита не переводит его в «failed»
         if not tickets:
             if not only_missing and plan.status != "ready":
                 plan.status, plan.error = "ready", None
@@ -304,8 +308,8 @@ async def run_plan_matching(plan_id: int, only_missing: bool = False) -> int:
     return closed
 
 
-def start_matching(plan_id: int, only_missing: bool = False) -> None:
-    asyncio.create_task(run_plan_matching(plan_id, only_missing))
+def start_matching(plan_id: int, only_missing: bool = False, keep_ready: bool = False) -> None:
+    asyncio.create_task(run_plan_matching(plan_id, only_missing, keep_ready))
 
 
 async def rematch_after_new_source(user_id: str, subject: str) -> dict | None:
@@ -422,6 +426,7 @@ async def _plan_context(db, user_id: str, plan: ExamPlan) -> dict:
         "remaining": remaining, "done_today": len(required & done_today),
         "quota": lesson_quota(remaining, len(required & done_today), days_left), "cards": cards,
         "deck_meta": plan.deck_meta,
+        "day_meta": day_plan_meta(plan, active, await get_user_timezone(db, user_id)),
     }
 
 
@@ -448,8 +453,43 @@ def deck_today_plan(meta: dict | None, start: date, today: date, exam_date: date
     return {"day": i + 1, "days": span, "tickets": tickets, "todo": " ".join(d.get("todo") or "" for d in chosen).strip()}
 
 
+def auto_day_plan(ticket_ns: list[int], span: int) -> list[dict]:
+    """План по дням для экзамена без плана колоды: билеты по порядку равными долями на учебные дни, последние дни — прогон.
+    Учебных дней столько же, сколько считает норма уроков: при span <= EXAM_RESERVE_DAYS прогонных дней нет."""
+    span = max(1, span)
+    ns = sorted(ticket_ns)
+    learn = span if span <= EXAM_RESERVE_DAYS else span - EXAM_RESERVE_DAYS
+    base, extra = divmod(len(ns), learn)       # первые дни получают на билет больше: порядок билетов сохраняется
+    days, pos = [], 0
+    for i in range(span):
+        if i < learn:
+            size = base + (1 if i < extra else 0)
+            chunk = ns[pos:pos + size]
+            pos += size
+            todo = (f"Новые билеты: {len(chunk)}. Пройдите их темы, затем отвечайте письменно." if chunk
+                    else "Повторите пройденное: новых билетов на этот день нет.")
+        else:
+            chunk, todo = [], "Прогон: повторяйте билеты, начиная с самых шатких."
+        days.append({"day": i + 1, "tickets": chunk, "todo": todo})
+    return days
+
+
+def day_plan_meta(plan: ExamPlan, active: list, tz_name: str) -> dict:
+    """План по дням: из колоды (deck_meta) либо собранный из билетов и даты экзамена; пересчитывается при каждом чтении,
+    поэтому новая дата и добавленные билеты учитываются сразу."""
+    if plan.deck_meta and plan.deck_meta.get("plan"):
+        return plan.deck_meta
+    span = max(1, (plan.exam_date - to_local_date(plan.created_at, tz_name)).days)
+    return {"plan": auto_day_plan([t.order_idx for t in active], span), "auto": True}
+
+
 def ticket_flash(t: ExamTicket) -> bool:
-    return bool(t.changes)
+    return MARK_FLASH in ticket_marks(t)
+
+
+def ticket_has_marks(t: ExamTicket, marks: list[str] | None) -> bool:
+    """Билет подходит под фильтр пометок (любая из выбранных); пустой фильтр пропускает всё."""
+    return not marks or bool(set(marks) & set(ticket_marks(t)))
 
 
 async def exam_overview(db, user_id: str, subject: str) -> dict:
@@ -469,17 +509,17 @@ async def exam_overview(db, user_id: str, subject: str) -> dict:
 
     ctx = await _plan_context(db, user_id, plan)
     names = {n["id"]: n["name"] for n in ctx["nodes"]}
-    meta = plan.deck_meta or None
+    meta = ctx["day_meta"]
     tz_name = await get_user_timezone(db, user_id)
     today_local = local_now(tz_name).date()
-    deck_day = deck_today_plan(meta, to_local_date(plan.created_at, tz_name), today_local, plan.exam_date) if meta else None
+    deck_day = deck_today_plan(meta, to_local_date(plan.created_at, tz_name), today_local, plan.exam_date)
     today_ns = set((deck_day or {}).get("tickets") or [])
     items = []
     for t in ctx["tickets"]:
         card = ctx["cards"].get(t.card_id)
         items.append({
             "id": t.id, "n": t.order_idx, "question": t.question, "status": t.status,
-            "flash": ticket_flash(t), "changes": list(t.changes or []), "today": t.order_idx in today_ns,
+            "flash": ticket_flash(t), "marks": ticket_marks(t), "changes": list(t.changes or []), "today": t.order_idx in today_ns,
             "nodes": [names[i] for i in (t.node_ids or []) if i in names],
             "ready": _ticket_ready(t, ctx["studied"]),
             "answered": bool(card and card.state != 0),
@@ -493,18 +533,22 @@ async def exam_overview(db, user_id: str, subject: str) -> dict:
         "days_left": days_left,
         "phase": "past" if days_left < 0 else ("drill" if days_left <= EXAM_RESERVE_DAYS else "learn"),
         "readiness": {"percent": readiness_percent(ctx), "flash_percent": readiness_percent(ctx, only_changes=True),
+                      "marks": {m: readiness_percent(ctx, marks=[m]) for m in MARKS},
                       **exam_forecast(ctx, await lesson_pace(db, user_id, plan.subject))},
-        "deck": ({
+        "marks": {m: sum(1 for x in items if m in x["marks"] and x["status"] in ("ok", "pending")) for m in MARKS},
+        "deck": {
             "day": deck_day["day"] if deck_day else None, "days": deck_day["days"] if deck_day else None,
             "todo": deck_day["todo"] if deck_day else "", "today_tickets": sorted(today_ns),
             "flash_tickets": sum(1 for x in items if x["flash"]), "changes": meta.get("changes") or [],
-        } if meta else None),
+            "auto": bool(meta.get("auto")),
+        },
         "emergency": {"needed": emergency["needed"], "capacity": emergency["capacity"], "postpone": len(emergency["postpone"]),
                       "postponed_now": len(emergency["postponed_now"])},
         "tickets": {
             "total": len(items),
             "ok": sum(1 for x in items if x["status"] == "ok"),
             "missing": sum(1 for x in items if x["status"] == "missing"),
+            "pending": sum(1 for x in items if x["status"] == "pending"),
             "skipped": sum(1 for x in items if x["status"] == "skipped"),
             "postponed": sum(1 for x in items if x["status"] == "postponed"),
             "ready": sum(1 for x in items if x["ready"]),
@@ -526,7 +570,8 @@ async def plan_required_node_ids(db, user_id: str, plan_id: int) -> set[int]:
     return (await _plan_context(db, user_id, plan))["required"]
 
 
-async def exam_session_cards(db, user_id: str, plan_id: int, drill: bool, limit: int | None, only_changes: bool = False) -> list[Card]:
+async def exam_session_cards(db, user_id: str, plan_id: int, drill: bool, limit: int | None, only_changes: bool = False,
+                             marks: list[str] | None = None) -> list[Card]:
     """Карточки билетов для шага занятия: новые готовые билеты или прогон (сначала самые шаткие)."""
     plan = (await db.execute(
         select(ExamPlan).where(ExamPlan.id == plan_id, ExamPlan.user_id == user_id)
@@ -534,8 +579,9 @@ async def exam_session_cards(db, user_id: str, plan_id: int, drill: bool, limit:
     if not plan or plan.status != "ready":
         return []
     ctx = await _plan_context(db, user_id, plan)
-    if only_changes:
-        ctx = {**ctx, "active": [t for t in ctx["active"] if ticket_flash(t)]}
+    marks = list(marks or []) + ([MARK_FLASH] if only_changes and MARK_FLASH not in (marks or []) else [])
+    if marks:
+        ctx = {**ctx, "active": [t for t in ctx["active"] if ticket_has_marks(t, marks)]}
     if drill:
         reviewed_today = set((await db.execute(
             select(ReviewLog.card_id).where(ReviewLog.user_id == user_id, ReviewLog.review_time >= ctx["today"])
@@ -563,10 +609,11 @@ def ticket_strength(card, nodes_share: float, ready: bool, days_left: int) -> fl
     return 0.15 if ready else 0.1 * nodes_share
 
 
-def readiness_percent(ctx: dict, only_changes: bool = False) -> int:
+def readiness_percent(ctx: dict, only_changes: bool = False, marks: list[str] | None = None) -> int:
     """Готовность к экзамену в процентах: средняя готовность билетов плана (отложенные и «нет в книге» не считаются).
-    only_changes — только билеты, в которых есть изменения «⚡» (готовые колоды)."""
-    active = [t for t in ctx["active"] if not only_changes or ticket_flash(t)]
+    marks — только билеты с этими пометками («⚡», «★»); only_changes — прежнее имя для marks=["flash"]."""
+    marks = list(marks or []) + ([MARK_FLASH] if only_changes and MARK_FLASH not in (marks or []) else [])
+    active = [t for t in ctx["active"] if ticket_has_marks(t, marks)]
     if not active:
         return 0
     days_left = max(0, ctx["days_left"])
@@ -624,8 +671,8 @@ def exam_forecast(ctx: dict, pace: float) -> dict:
 
 def _emergency(ctx: dict) -> dict:
     learn_days = max(0, ctx["days_left"] - EXAM_RESERVE_DAYS)
-    # Готовая колода сама задаёт посильный дневной объём (её план: до 9 билетов в день, уроки короткие)
-    per_day = max([MAX_LESSONS_PER_DAY] + [len(d.get("tickets") or []) for d in (ctx.get("deck_meta") or {}).get("plan") or []])
+    # План по дням (из колоды или собранный из билетов) сам задаёт посильный дневной объём
+    per_day = max([MAX_LESSONS_PER_DAY] + [len(d.get("tickets") or []) for d in (ctx.get("day_meta") or {}).get("plan") or []])
     capacity = learn_days * per_day
     chosen, covered = greedy_tickets(ctx["active"], ticket_needs(ctx), capacity)
     keep = {t.id for t in chosen}
@@ -678,15 +725,17 @@ async def undo_emergency(db, user_id: str, subject: str) -> dict:
 # Симулятор экзамена: случайный билет, таймер на клиенте, проверка по тезисам (без записи в повторения)
 # ---------------------------------------------------------------------------
 
-async def simulator_draw(db, user_id: str, subject: str, exclude: list[int] | None = None, only_changes: bool = False) -> dict:
+async def simulator_draw(db, user_id: str, subject: str, exclude: list[int] | None = None, only_changes: bool = False,
+                         marks: list[str] | None = None) -> dict:
     plan = await get_active_plan(db, user_id, subject)
     if not plan or plan.status != "ready":
         raise LookupError("План не готов")
     ctx = await _plan_context(db, user_id, plan)
+    marks = list(marks or []) + ([MARK_FLASH] if only_changes and MARK_FLASH not in (marks or []) else [])
     pool = [t for t in ctx["active"] if ctx["cards"].get(t.card_id) is not None and _ticket_ready(t, ctx["studied"])
-            and (not only_changes or ticket_flash(t))]
+            and ticket_has_marks(t, marks)]
     if not pool:
-        raise LookupError("Нет билетов с изменениями «⚡», темы которых пройдены" if only_changes
+        raise LookupError(f"Нет отмеченных билетов ({' / '.join(MARK_SIGNS[m] for m in marks)}), темы которых пройдены" if marks
                           else "Пока нет билетов, темы которых пройдены")
     fresh = [t for t in pool if t.id not in set(exclude or [])] or pool
     t = random.choice(fresh)
@@ -711,10 +760,64 @@ async def ticket_detail(db, user_id: str, ticket_id: int) -> dict:
         "id": ticket.id, "n": ticket.order_idx, "question": ticket.question, "status": ticket.status,
         "nodes": [names[i] for i in (ticket.node_ids or []) if i in names],
         "node_ids": list(ticket.node_ids or []),
-        "points": points, "reference": card.translation if card else None,
+        "points": points, "reference": card.translation if card else (ticket.user_answer or None),
         "changes": [by_id[c] for c in (ticket.changes or []) if c in by_id], "flash": ticket_flash(ticket),
+        "marks": ticket_marks(ticket), "card_id": ticket.card_id,
         "answered": bool(card and card.state != 0),
     }
+
+
+async def set_ticket_mark(db, user_id: str, ticket_id: int, mark: str, on: bool) -> dict:
+    """Пометка билета; карточка билета получает ту же пометку, чтобы фильтр работал и в очереди карточек.
+    Установка идемпотентна (повтор после обрыва связи ничего не меняет). «⚡» из колоды (changes) снять нельзя."""
+    if mark not in MARKS:
+        raise ValueError("Неизвестная пометка")
+    ticket, _ = await _own_ticket(db, user_id, ticket_id)
+    ticket.marks = set_mark(ticket.marks, mark, on) or None
+    if ticket.card_id:
+        card = (await db.execute(select(Card).where(Card.id == ticket.card_id, Card.user_id == user_id))).scalar_one_or_none()
+        if card:
+            card.marks = set_mark(card.marks, mark, on) or None
+    return {"id": ticket.id, "marks": ticket_marks(ticket)}
+
+
+async def ticket_detail_marks(db, user_id: str, ticket_id: int) -> dict:
+    ticket, _ = await _own_ticket(db, user_id, ticket_id)
+    return {"id": ticket.id, "marks": ticket_marks(ticket)}
+
+
+async def add_tickets(db, user_id: str, subject: str, items: list[dict]) -> tuple[ExamPlan, int]:
+    """Новые билеты в готовый план: уже существующие вопросы пропускаются, остальные ждут разбора (status pending)."""
+    plan = await get_active_plan(db, user_id, subject)
+    if not plan or plan.status != "ready":
+        raise LookupError("План не готов")
+    rows = (await db.execute(select(ExamTicket.question, ExamTicket.order_idx).where(ExamTicket.plan_id == plan.id))).all()
+    known = {q.lower() for q, _ in rows}
+    nxt = max([n for _, n in rows] + [0]) + 1
+    room = MAX_TICKETS - len(rows)
+    added = 0
+    for it in items:
+        if added >= room or it["question"].lower() in known:
+            continue
+        known.add(it["question"].lower())
+        db.add(ExamTicket(plan_id=plan.id, user_id=user_id, order_idx=nxt, question=it["question"],
+                          user_answer=(it.get("answer") or "").strip() or None, node_ids=[], status="pending"))
+        nxt += 1
+        added += 1
+    await db.commit()
+    return plan, added
+
+
+async def change_exam_date(db, user_id: str, subject: str, exam_date: date) -> ExamPlan:
+    """Новая дата экзамена: день плана считается заново с сегодняшнего дня (план по дням пересобирается из билетов)."""
+    plan = await get_active_plan(db, user_id, subject)
+    if not plan:
+        raise LookupError("План не найден")
+    plan.exam_date = exam_date
+    if plan.status == "ready" and not plan.deck_meta:
+        plan.created_at = utc_now()
+    await db.commit()
+    return plan
 
 
 async def simulator_check(db, user_id: str, ticket_id: int, answer: str) -> dict:
@@ -870,12 +973,10 @@ async def next_exam_step(db, user_id: str, subject: str, done: list[str], extra:
 
     # Урок следующей нужной темы — пока не выполнена норма дня (или тема сверх нормы по явному выбору)
     # Готовая колода: сначала темы билетов сегодняшнего дня по её плану, дальше — по порядку курса
-    today_nodes: set[int] = set()
-    if plan.deck_meta:
-        tz_name = await get_user_timezone(db, user_id)
-        dd = deck_today_plan(plan.deck_meta, to_local_date(plan.created_at, tz_name), local_now(tz_name).date(), plan.exam_date)
-        today_ns = set((dd or {}).get("tickets") or [])
-        today_nodes = {i for t in ctx["tickets"] if t.order_idx in today_ns for i in (t.node_ids or [])}
+    tz_name = await get_user_timezone(db, user_id)
+    dd = deck_today_plan(ctx["day_meta"], to_local_date(plan.created_at, tz_name), local_now(tz_name).date(), plan.exam_date)
+    today_ns = set((dd or {}).get("tickets") or [])
+    today_nodes = {i for t in ctx["tickets"] if t.order_idx in today_ns for i in (t.node_ids or [])}
     opened = sorted((n for n in ctx["nodes"] if n["id"] in ctx["required"] and n["status"] == "open"),
                     key=lambda n: (n["id"] not in today_nodes, n["tier"], n["order"]))
     quota_left = ctx["done_today"] < ctx["quota"]
