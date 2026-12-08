@@ -1090,6 +1090,33 @@ window.toggleCardBlurScope = function(scopeOrId, triggerBtn) {
 };
 
 
+
+// --- Пометки «изменилось» и «важно»: один компонент везде (значок Material Symbols внутри пилюли) ---
+const MARK_META = {
+    flash: { icon: 'bolt', label: 'изменилось' },
+    star: { icon: 'star', label: 'важно' },
+};
+window.MARK_META = MARK_META;
+
+// Пилюля пометки. opts: label (true — с подписью), on (включена), tag ('span' | 'button'), attrs (строка атрибутов)
+function markPillHTML(k, opts) {
+    const o = opts || {};
+    const m = MARK_META[k];
+    if (!m) return '';
+    const tag = o.tag || 'span';
+    const cls = `mark-pill mark-pill--${k}${o.on ? ' is-on' : ''}${o.label ? '' : ' mark-pill--icon'}`;
+    const btn = tag === 'button' ? ` type="button" aria-pressed="${o.on ? 'true' : 'false'}"` : '';
+    const title = o.label ? '' : ` title="${m.label}" aria-label="${m.label}"`;
+    return `<${tag} class="${cls}"${btn}${title}${o.attrs ? ' ' + o.attrs : ''}><span class="material-symbols-outlined" aria-hidden="true">${m.icon}</span>${o.label ? `<span class="mark-pill-text">${m.label}</span>` : ''}</${tag}>`;
+}
+window.markPillHTML = markPillHTML;
+
+function markPillEl(k, opts) {
+    const t = document.createElement('template');
+    t.innerHTML = markPillHTML(k, opts);
+    return t.content.firstElementChild;
+}
+window.markPillEl = markPillEl;
 // ============================================================================
 // НАСТРОЙКА АДАПТИВНЫХ ПОДСКАЗОК FSRS
 // ============================================================================
@@ -2374,14 +2401,13 @@ function cardIsFresh(card) {
     return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
 }
 
-// Пометки карточки: «⚡ изменилось» и «★ важно»; идут через очередь с client_id, как ответы
-const CARD_MARK_TITLE = { flash: '⚡ изменилось', star: '★ важно' };
+// Пометки карточки: «изменилось» и «важно»; идут через очередь с client_id, как ответы
 
 function cardMarksHTML(card) {
     if (!card || !card.id) return '';
     const marks = card.marks || [];
     return `<div class="card-marks" data-no-swipe>${['flash', 'star'].map(k =>
-        `<button type="button" data-no-swipe class="${marks.includes(k) ? 'on' : ''}" aria-pressed="${marks.includes(k)}" onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')">${CARD_MARK_TITLE[k]}</button>`).join('')}</div>`;
+        markPillHTML(k, { tag: 'button', label: true, on: marks.includes(k), attrs: `data-no-swipe onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')"` })).join('')}</div>`;
 }
 
 window.toggleCardMark = function(cardId, mark) {
@@ -12648,7 +12674,7 @@ function renderStarterExam(exam) {
         const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
             ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
         const f = typeof examMarksFilter === 'function' ? examMarksFilter(exam.subject || activeRunSubject()) : '';
-        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? '★' : '⚡')).join('')}` : '';
+        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? 'важное' : 'изменившееся')).join(' и ')}` : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
             : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
@@ -13504,8 +13530,7 @@ function examDeckNote(subject, data) {
     window.examDeckState = { subject, marks: { flash: m.flash || 0, star: m.star || 0 } };
 }
 
-const EXAM_MARK_SIGN = { flash: '⚡', star: '★' };
-const EXAM_MARK_TITLE = { flash: '⚡ изменилось', star: '★ важно' };
+const EXAM_MARK_SIGN = { flash: 'изменилось', star: 'важно' };
 
 // Фильтр «только отмеченные»: '', 'flash', 'star' или 'flash,star'. Хранится на телефоне; прежний переключатель «только ⚡» читается как 'flash'
 window.examMarksFilter = function(subject) {
@@ -13737,7 +13762,7 @@ function showExamReview(data) {
     setExamButtons(data.phase === 'past' ? 'Закрыть' : 'Начать подготовку', 'Выключить режим', true);
 }
 
-// --- Готовая колода: план на сегодня, «только ⚡», что изменилось ---
+// --- Готовая колода: план на сегодня, «только отмеченные», что изменилось ---
 function examRanges(nums) {
     const sorted = [...nums].sort((a, b) => a - b);
     const parts = [];
@@ -13753,23 +13778,26 @@ window.examRanges = examRanges;
 
 // Фильтр «Только отмеченные»: один выбор на карточки, симулятор и список билетов
 function renderExamMarks(data) {
-    const sel = document.getElementById('exam-marks-filter');
+    const seg = document.getElementById('exam-marks-filter');
     const m = data.marks || {};
-    if (sel) {
-        sel.value = window.examMarksFilter(examUi.subject) || '';
-        Array.from(sel.options).forEach(o => {
-            const need = o.value ? o.value.split(',') : [];
-            o.disabled = need.some(k => !(m[k] > 0));
+    if (seg) {
+        const cur = window.examMarksFilter(examUi.subject) || '';
+        seg.querySelectorAll('button[data-value]').forEach(b => {
+            const v = b.dataset.value;
+            const need = v ? v.split(',') : [];
+            b.disabled = need.some(k => !(m[k] > 0));
+            b.classList.toggle('is-on', v === cur);
+            b.setAttribute('aria-pressed', v === cur ? 'true' : 'false');
         });
     }
     const note = document.getElementById('exam-flash-note');
     if (note) {
         const r = (data.readiness || {}).marks || {};
         const parts = ['flash', 'star'].filter(k => m[k] > 0)
-            .map(k => `${EXAM_MARK_SIGN[k]} ${m[k]} ${examPlural(m[k], 'билет', 'билета', 'билетов')}, готовность ${r[k] || 0}%`);
+            .map(k => `${EXAM_MARK_SIGN[k][0].toUpperCase() + EXAM_MARK_SIGN[k].slice(1)}: ${m[k]} ${examPlural(m[k], 'билет', 'билета', 'билетов')}, готовность ${r[k] || 0}%`);
         note.textContent = parts.length
             ? `${parts.join('; ')}. Фильтр действует на карточки, симулятор и список билетов.`
-            : 'Отмечайте билеты и карточки: ⚡ изменилось, ★ важно. Потом можно заниматься только отмеченным.';
+            : 'Отмечайте билеты и карточки значками «изменилось» и «важно». Потом можно заниматься только отмеченным.';
     }
 }
 
@@ -13797,7 +13825,7 @@ function renderExamDeck(data) {
             const b = document.createElement('button');
             b.type = 'button';
             b.className = 'exam-chip' + ((item.marks || []).length ? ' flash' : '');
-            b.textContent = `${n}${examMarkSigns(item)}`;
+            b.innerHTML = `${n}${examMarkSigns(item)}`;
             b.setAttribute('aria-label', `Билет ${n}`);
             b.onclick = () => examOpenTicket(item.id);
             chips.appendChild(b);
@@ -13816,7 +13844,7 @@ function renderExamDeck(data) {
             const el = document.createElement('div');
             el.className = 'exam-change';
             const title = document.createElement('b');
-            title.textContent = '⚡ ' + ch.what;
+            title.append(markPillEl('flash'), ' ' + ch.what);
             const before = document.createElement('div');
             before.className = 'before';
             before.textContent = 'Раньше: ' + ch.before;
@@ -13836,14 +13864,14 @@ function renderExamDeck(data) {
 }
 
 function examMarkSigns(item) {
-    const m = (item && item.marks) || [];
-    return m.length ? ' ' + m.map(k => EXAM_MARK_SIGN[k] || '').join('') : '';
+    return ((item && item.marks) || []).map(k => markPillHTML(k)).join('');
 }
 
 window.examSetMarksFilter = function(value) {
     try { localStorage.setItem('dg_marks_filter', value || ''); } catch (_) {}
     triggerHaptic('light');
     if (examUi.data) {
+        renderExamMarks(examUi.data);
         renderExamList(examUi.data.items || []);
         if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
     }
@@ -13875,7 +13903,7 @@ async function examOpenTicket(id) {
         const el = document.createElement('div');
         el.className = 'exam-change';
         const title = document.createElement('b');
-        title.textContent = '⚡ ' + ch.what;
+        title.append(markPillEl('flash'), ' ' + ch.what);
         const before = document.createElement('div');
         before.className = 'before';
         before.textContent = 'Раньше: ' + ch.before;
@@ -13903,11 +13931,7 @@ function renderExamTicketMarks(d) {
     box.replaceChildren();
     ['flash', 'star'].forEach(k => {
         const has = (d.marks || []).includes(k);
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'exam-mark-btn' + (has ? ' on' : '');
-        b.textContent = EXAM_MARK_TITLE[k];
-        b.setAttribute('aria-pressed', has ? 'true' : 'false');
+        const b = markPillEl(k, { tag: 'button', label: true, on: has });
         b.onclick = () => {
             const on = !(d.marks || []).includes(k);
             d.marks = on ? [...(d.marks || []), k] : (d.marks || []).filter(x => x !== k);
@@ -14311,10 +14335,7 @@ function renderExamList(items) {
         q.className = 'exam-item-q';
         q.textContent = `${item.n}. ${item.question}`;
         (item.marks || []).forEach(k => {
-            const mark = document.createElement('span');
-            mark.className = 'exam-flash-mark' + (k === 'star' ? ' star' : '');
-            mark.textContent = EXAM_MARK_SIGN[k];
-            q.appendChild(mark);
+            q.append(' ', markPillEl(k));
         });
         if (item.status === 'pending') {
             const wait = document.createElement('span');

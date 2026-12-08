@@ -192,7 +192,7 @@ def test_marks_toggle_dedup_and_filters():
             asyncio.run(study())
             assert client.get(f"/api/exam/{sub}/simulator/draw?marks=star", headers=h).json()["ticket_id"] == t.id
             r = client.get(f"/api/exam/{sub}/simulator/draw?marks=flash", headers=h)
-            assert r.status_code == 409 and "⚡" in r.json()["detail"]
+            assert r.status_code == 409 and "изменилось" in r.json()["detail"]
             assert client.get(f"/api/exam/{sub}/simulator/draw?only_changes=true", headers=h).status_code == 409
 
             # Снять пометку

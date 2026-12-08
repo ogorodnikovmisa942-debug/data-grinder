@@ -8,7 +8,7 @@ from sqlalchemy import String, cast, or_
 MARK_FLASH = "flash"
 MARK_STAR = "star"
 MARKS = (MARK_FLASH, MARK_STAR)
-MARK_LABELS = {MARK_FLASH: "⚡ изменилось", MARK_STAR: "★ важно"}
+MARK_LABELS = {MARK_FLASH: "изменилось", MARK_STAR: "важно"}
 
 
 def parse_marks(raw: str | None = None, only_changes: bool = False) -> list[str]:

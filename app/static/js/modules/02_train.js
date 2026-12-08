@@ -1282,14 +1282,13 @@ function cardIsFresh(card) {
     return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
 }
 
-// Пометки карточки: «⚡ изменилось» и «★ важно»; идут через очередь с client_id, как ответы
-const CARD_MARK_TITLE = { flash: '⚡ изменилось', star: '★ важно' };
+// Пометки карточки: «изменилось» и «важно»; идут через очередь с client_id, как ответы
 
 function cardMarksHTML(card) {
     if (!card || !card.id) return '';
     const marks = card.marks || [];
     return `<div class="card-marks" data-no-swipe>${['flash', 'star'].map(k =>
-        `<button type="button" data-no-swipe class="${marks.includes(k) ? 'on' : ''}" aria-pressed="${marks.includes(k)}" onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')">${CARD_MARK_TITLE[k]}</button>`).join('')}</div>`;
+        markPillHTML(k, { tag: 'button', label: true, on: marks.includes(k), attrs: `data-no-swipe onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')"` })).join('')}</div>`;
 }
 
 window.toggleCardMark = function(cardId, mark) {

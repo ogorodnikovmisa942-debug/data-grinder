@@ -27,7 +27,7 @@ from app.services.open_answer import points_from_bullets, derive_key_points
 from app.services.marks import MARKS, MARK_FLASH, MARK_STAR, ticket_marks, set_mark
 
 TICKET_ANSWER_TYPE = "exam_ticket"
-MARK_SIGNS = {MARK_FLASH: "⚡", MARK_STAR: "★"}
+MARK_SIGNS = {MARK_FLASH: "изменилось", MARK_STAR: "важно"}
 EXAM_RESERVE_DAYS = 2       # последние дни перед экзаменом — прогон билетов
 TICKETS_PER_STEP = 5        # новых билетов за шаг занятия
 DRILL_PER_STEP = 8          # билетов в прогоне за шаг

@@ -2042,3 +2042,106 @@ ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
 .card-rewrite-actions button { padding: 6px 12px; border-radius: 10px; font-size: 12.5px; font-weight: 700; border: 1px solid #d4d4d4; cursor: pointer; }
 .card-rewrite-actions .is-primary { background: #171717; color: #ffffff; border-color: #171717; }
 .dark .card-rewrite-actions .is-primary { background: #e5e5e5; color: #0e0e0e; border-color: #e5e5e5; }
+
+/* ===== Единый стиль: пометки, плашки, рамки (последний слой, перекрывает прежние правила) ===== */
+:root {
+    --dg-amber: #b45309; --dg-amber-soft: rgba(245, 158, 11, 0.13);
+    --dg-tint: rgba(0, 0, 0, 0.035); --dg-hair: rgba(0, 0, 0, 0.08);
+    --dg-r-chip: 8px; --dg-r-block: 12px;
+}
+.dark {
+    --dg-amber: #fbbf24; --dg-amber-soft: rgba(251, 191, 36, 0.14);
+    --dg-tint: rgba(255, 255, 255, 0.05); --dg-hair: rgba(255, 255, 255, 0.09);
+}
+
+/* Пометка «изменилось» (bolt) и «важно» (star): значок в пилюле, один акцентный цвет на пометку */
+.mark-pill {
+    --mk: var(--dg-violet); --mk-soft: var(--dg-violet-soft);
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
+    height: 20px; padding: 0 7px; border-radius: var(--dg-r-chip); border: 0;
+    background: var(--mk-soft); color: var(--mk);
+    font: 700 10px/1 "JetBrains Mono", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.05em;
+    vertical-align: middle; white-space: nowrap;
+}
+.mark-pill--star { --mk: var(--dg-amber); --mk-soft: var(--dg-amber-soft); }
+.mark-pill .material-symbols-outlined { font-size: 14px; line-height: 1; font-variation-settings: 'FILL' 1, 'wght' 500; }
+.mark-pill--icon { height: 16px; padding: 0 3px; margin-left: 4px; }
+.mark-pill--icon .material-symbols-outlined { font-size: 12px; }
+/* Кнопка: выключена — нейтральная, включена — цвет пометки и закрашенный значок */
+button.mark-pill { height: 32px; padding: 0 12px; font-size: 11px; cursor: pointer; background: var(--dg-tint); color: #737373; transition: background .15s ease, color .15s ease; }
+.dark button.mark-pill { color: #a3a3a3; }
+button.mark-pill .material-symbols-outlined { font-size: 16px; font-variation-settings: 'FILL' 0, 'wght' 400; }
+button.mark-pill.is-on { background: var(--mk-soft); color: var(--mk); }
+button.mark-pill.is-on .material-symbols-outlined { font-variation-settings: 'FILL' 1, 'wght' 500; }
+button.mark-pill:disabled { opacity: .4; cursor: not-allowed; }
+button.mark-pill--all { --mk: #ffffff; }
+button.mark-pill--all.is-on { background: #1c1b1b; color: #ffffff; }
+.dark button.mark-pill--all.is-on { background: #e5e5e5; color: #171717; }
+.mark-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.mark-seg .mark-pill--all .material-symbols-outlined { font-size: 14px; }
+.card-marks { gap: 8px; }
+.card-marks button.mark-pill { height: 30px; }
+#exam-ticket-marks { gap: 8px; flex-wrap: wrap; }
+
+/* Плашка «сегодня» в том же языке, что и пометки */
+.exam-item.today .exam-item-q::before { border-radius: var(--dg-r-chip); padding: 2px 7px; font-size: 10px; line-height: 1; letter-spacing: 0.05em; vertical-align: middle; }
+
+/* Блоки без рамок: лёгкая подложка вместо обводки; подписи разделов — моно, капсом */
+.exam-card, .exam-stat, .exam-chip, .exam-change { border: 0; background: var(--dg-tint); }
+.exam-card { border-radius: var(--dg-r-block); padding: 14px; gap: 10px; }
+.exam-card-warn { background: var(--dg-red-soft); }
+.exam-stat { border-radius: var(--dg-r-block); }
+.exam-chip { border-radius: var(--dg-r-chip); min-width: 40px; display: inline-flex; align-items: center; justify-content: center; }
+.exam-chip.flash { background: var(--dg-violet-soft); color: var(--dg-violet); }
+.exam-change { background: var(--dg-violet-soft); border-radius: var(--dg-r-block); }
+.exam-change b { display: flex; align-items: center; gap: 6px; }
+.exam-item { border-bottom-color: var(--dg-hair); padding: 10px 2px; }
+.exam-missing-item { border: 0; border-radius: var(--dg-r-block); }
+.starter-exam { border-radius: var(--dg-r-block); }
+.exam-section { color: #737373; }
+#exam-review { gap: 20px; }
+#exam-modal .oq-btn, #exam-modal .oq-modal-field { border-color: transparent; background: var(--dg-tint); }
+#exam-modal .oq-btn-primary { background: #6366f1; color: #fff; }
+.lesson-bubble { border-color: transparent !important; }
+
+/* Урок и предтест: варианты без тяжёлых рамок, состояния выбран/верно/неверно остаются заметными */
+.lesson-option { border-color: transparent; background: var(--dg-tint); }
+.dark .lesson-option { border-color: transparent; background: var(--dg-tint); }
+.lesson-option:hover:not(:disabled) { border-color: var(--dg-hair); }
+.pt-conf-btn { border-color: transparent; background: var(--dg-tint); }
+.dark .pt-conf-btn { border-color: transparent; }
+.pt-conf-btn.is-active { border-color: var(--dg-violet-line); }
+.pt-input { border-color: var(--dg-hair); }
+.lesson-visual-card { border-color: transparent; background: var(--dg-tint); }
+.dark .lesson-visual-card { border-color: transparent; background: var(--dg-tint); }
+
+/* Модальные окна урока, пути, экзамена, практики: на телефоне без внешней рамки и боковых полей */
+.dg-modal-outer { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+.dg-modal-shell > div[class*="border-b"], .dg-modal-shell > div[class*="border-t"] { border-color: var(--dg-hair); }
+@media (min-width: 641px) {
+    .dg-modal-outer { padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px); }
+    .dg-modal-shell { border: 1px solid var(--dg-hair); border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12); }
+}
+#oq-modal.dg-modal-outer { padding-top: 12px; padding-bottom: 12px; }
+@media (max-width: 640px) {
+    .lesson-body { padding: 20px; }
+    /* Карточка тренировки: без рамки, тени и скруглённого контура */
+    #card-front, #card-back { border-color: transparent !important; box-shadow: none !important; border-radius: 0 !important; }
+}
+.mark-seg button.mark-pill { padding: 0 9px; gap: 3px; letter-spacing: 0.03em; }
+.exam-chip .mark-pill { background: transparent; padding: 0; margin-left: 3px; }
+@media (max-width: 640px) {
+    .dg-modal-shell { background-color: transparent !important; }
+    #card-front, #card-back { background-color: transparent !important; }
+}
+.path-run-card { border-color: transparent !important; background: var(--dg-tint) !important; border-radius: var(--dg-r-block); box-shadow: none; }
+.starter-exam, .starter-exam-on { border: 0; background: var(--dg-tint); }
+.starter-exam-on { background: var(--dg-violet-soft); }
+.starter-exam:hover { background: var(--dg-violet-soft); }
+.starter-tile, .dark .starter-tile { border-color: transparent; background: var(--dg-tint); }
+.starter-tile-badge, .dark .starter-tile-badge { border-radius: var(--dg-r-chip); border-color: transparent; }
+#ready-decks-block { border-color: transparent !important; background-color: var(--dg-tint) !important; box-shadow: none !important; border-radius: var(--dg-r-block) !important; }
+#ready-decks-block button, #ready-decks-block input, #ready-decks-block select { border-color: transparent !important; background-color: var(--dg-tint) !important; }
+#ready-decks-block #deck-upload-box { border-top-color: var(--dg-hair) !important; }
+button[onclick="openOpenQuestionsModal()"] { border-color: transparent !important; background-color: var(--dg-tint); }
+.exam-item.today .exam-item-q::before { background: rgba(16, 185, 129, 0.14); color: var(--dg-green-ink); }

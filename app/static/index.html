@@ -48,7 +48,7 @@
             border-radius: 9999px;
         }
     </style>
-    <link rel="stylesheet" href="/css/main.css?v=42">
+    <link rel="stylesheet" href="/css/main.css?v=46">
     <link rel="stylesheet" href="/css/pretest.css?v=1">
 </head>
 <body class="bg-background text-on-background h-screen flex flex-col overflow-hidden">
@@ -1540,8 +1540,8 @@
 
 
         <!-- Модальное окно: Урок узла «Пути знаний» (кот-рассказчик + вопросы на понимание) -->
-    <div id="lesson-modal" role="dialog" aria-modal="true" aria-label="Урок" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="lesson-modal" role="dialog" aria-modal="true" aria-label="Урок" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <!-- Хедер урока -->
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1590,8 +1590,8 @@
     </div>
 
         <!-- Модальное окно: Интерактивная практика и кейсы (Milestone 4) -->
-    <div id="practice-modal" role="dialog" aria-modal="true" aria-label="Практический тренажер" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="practice-modal" role="dialog" aria-modal="true" aria-label="Практический тренажер" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <!-- Хедер практики -->
             <div class="flex items-center justify-between px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 bg-surface-container-lowest shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1715,8 +1715,8 @@
 
 
         <!-- Модальное окно: загрузка вопросов с открытым ответом («билеты») -->
-    <div id="oq-modal" role="dialog" aria-modal="true" aria-labelledby="oq-modal-title" class="hidden fixed inset-0 z-[125] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col p-3">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="oq-modal" role="dialog" aria-modal="true" aria-labelledby="oq-modal-title" class="hidden fixed inset-0 z-[125] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <h3 id="oq-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider">Свои вопросы к экзамену</h3>
                 <button type="button" onclick="closeOpenQuestionsModal()" aria-label="Закрыть" class="w-8 h-8 flex items-center justify-center rounded-lg text-neutral-500 hover:text-primary">
@@ -1746,8 +1746,8 @@
     </div>
 
         <!-- «Продолжить путь»: кот ведёт между шагами занятия (повторение → урок → карточки → практика → итог) -->
-    <div id="path-run-overlay" role="dialog" aria-modal="true" aria-label="Продолжить путь" class="hidden fixed inset-0 z-[120] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden">
+    <div id="path-run-overlay" role="dialog" aria-modal="true" aria-label="Продолжить путь" class="hidden fixed inset-0 z-[120] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest dg-modal-shell overflow-hidden">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="material-symbols-outlined text-primary text-xl shrink-0">route</span>
@@ -1797,8 +1797,8 @@
     </div>
 
         <!-- Подготовка к экзамену по билетам: список билетов + дата → разбор по книге → план по дням -->
-    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden">
+    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest dg-modal-shell overflow-hidden">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="material-symbols-outlined text-primary text-xl shrink-0">assignment</span>
@@ -1873,17 +1873,15 @@
                         </div>
                     </div>
 
-                    <!-- Только отмеченные: ⚡ изменилось, ★ важно (любая колода) -->
+                    <!-- Только отмеченные: «изменилось» и «важно» (любая колода) -->
                     <div id="exam-flash" class="exam-card">
-                        <label class="flex items-center justify-between gap-3">
-                            <span class="text-sm font-semibold">Только отмеченные</span>
-                            <select id="exam-marks-filter" class="oq-modal-field exam-select" onchange="examSetMarksFilter(this.value)" aria-label="Только отмеченные">
-                                <option value="">Все</option>
-                                <option value="flash">⚡ изменилось</option>
-                                <option value="star">★ важно</option>
-                                <option value="flash,star">⚡ и ★</option>
-                            </select>
-                        </label>
+                        <span class="exam-section">Только отмеченные</span>
+                        <div id="exam-marks-filter" class="mark-seg" role="group" aria-label="Только отмеченные">
+                            <button type="button" data-value="" class="mark-pill mark-pill--all is-on" aria-pressed="true" onclick="examSetMarksFilter('')"><span class="mark-pill-text">Все</span></button>
+                            <button type="button" data-value="flash" class="mark-pill mark-pill--flash" aria-pressed="false" onclick="examSetMarksFilter('flash')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="mark-pill-text">Изменилось</span></button>
+                            <button type="button" data-value="star" class="mark-pill mark-pill--star" aria-pressed="false" onclick="examSetMarksFilter('star')"><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Важно</span></button>
+                            <button type="button" data-value="flash,star" class="mark-pill mark-pill--all" aria-pressed="false" onclick="examSetMarksFilter('flash,star')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Оба</span></button>
+                        </div>
                         <p id="exam-flash-note" class="exam-note"></p>
                         <details id="exam-changes-wrap">
                             <summary class="exam-section cursor-pointer">Что изменилось</summary>
@@ -1990,6 +1988,6 @@
     </div>
 
 
-    <script src="/js/app.js?v=142"></script>
+    <script src="/js/app.js?v=143"></script>
 </body>
 </html>

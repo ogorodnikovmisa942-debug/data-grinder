@@ -1090,3 +1090,30 @@ window.toggleCardBlurScope = function(scopeOrId, triggerBtn) {
 };
 
 
+
+// --- Пометки «изменилось» и «важно»: один компонент везде (значок Material Symbols внутри пилюли) ---
+const MARK_META = {
+    flash: { icon: 'bolt', label: 'изменилось' },
+    star: { icon: 'star', label: 'важно' },
+};
+window.MARK_META = MARK_META;
+
+// Пилюля пометки. opts: label (true — с подписью), on (включена), tag ('span' | 'button'), attrs (строка атрибутов)
+function markPillHTML(k, opts) {
+    const o = opts || {};
+    const m = MARK_META[k];
+    if (!m) return '';
+    const tag = o.tag || 'span';
+    const cls = `mark-pill mark-pill--${k}${o.on ? ' is-on' : ''}${o.label ? '' : ' mark-pill--icon'}`;
+    const btn = tag === 'button' ? ` type="button" aria-pressed="${o.on ? 'true' : 'false'}"` : '';
+    const title = o.label ? '' : ` title="${m.label}" aria-label="${m.label}"`;
+    return `<${tag} class="${cls}"${btn}${title}${o.attrs ? ' ' + o.attrs : ''}><span class="material-symbols-outlined" aria-hidden="true">${m.icon}</span>${o.label ? `<span class="mark-pill-text">${m.label}</span>` : ''}</${tag}>`;
+}
+window.markPillHTML = markPillHTML;
+
+function markPillEl(k, opts) {
+    const t = document.createElement('template');
+    t.innerHTML = markPillHTML(k, opts);
+    return t.content.firstElementChild;
+}
+window.markPillEl = markPillEl;

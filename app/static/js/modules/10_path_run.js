@@ -520,7 +520,7 @@ function renderStarterExam(exam) {
         const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
             ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
         const f = typeof examMarksFilter === 'function' ? examMarksFilter(exam.subject || activeRunSubject()) : '';
-        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? '★' : '⚡')).join('')}` : '';
+        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? 'важное' : 'изменившееся')).join(' и ')}` : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
             : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
