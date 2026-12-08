@@ -1915,3 +1915,106 @@ html, body {
 .cfg-subject-actions:not(:has(.cfg-chip:not(.hidden))) { display: none; }
 /* Название предмета в шапке — обычным шрифтом */
 #subject-selector { font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: 0; font-size: 13px; }
+
+/* ==========================================================================
+   Урок как серия вопросов: текст сразу, кот — короткая реакция рядом с ответом
+   ========================================================================== */
+.lesson-cat-say {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #525252;
+    max-width: 14ch;
+}
+.dark .lesson-cat-say { color: #d4d4d4; }
+/* «Тихий» режим (по умолчанию): маленький кот с репликой-реакцией над текстом, текст — обычный блок без «хвостика» */
+.lesson-quiet .lesson-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.lesson-quiet .lesson-cat-wrap { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.lesson-quiet .lesson-cat { font-size: 10px; }
+.lesson-quiet .lesson-bubble { background: transparent; border-color: transparent; padding: 0 2px; cursor: default; }
+.dark .lesson-quiet .lesson-bubble { background: transparent; border-color: transparent; }
+.lesson-quiet .lesson-bubble::before { display: none; }
+.lesson-quiet .lesson-text { font-size: 15px; line-height: 1.55; min-height: 0; user-select: text; }
+.lesson-voice .lesson-cat-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.lesson-voice .lesson-cat-say { font-size: 10.5px; text-align: center; }
+
+.lesson-explain { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 12px; background: #f5f5f5; user-select: text; }
+.dark .lesson-explain { background: #1f1f1f; }
+.lesson-explain.hidden, .lesson-tools.hidden, .lesson-cat-say.hidden { display: none; }
+.lesson-explain-lead { margin: 0; font-size: 13.5px; font-weight: 700; line-height: 1.45; }
+.lesson-explain-text { margin: 0; font-size: 14px; line-height: 1.55; }
+
+.lesson-ask-form { display: flex; flex-direction: column; gap: 8px; }
+.lesson-field-label { font-size: 12px; font-weight: 600; color: #525252; }
+.dark .lesson-field-label { color: #a3a3a3; }
+.lesson-input {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid #d4d4d4;
+    background: #ffffff;
+    font-size: 14px;
+    line-height: 1.4;
+    color: inherit;
+    resize: vertical;
+    user-select: text;
+}
+.dark .lesson-input { border-color: #404040; background: #171717; }
+.lesson-input:focus { outline: none; border-color: currentColor; }
+.lesson-input-ok { border-color: #10b981 !important; background: rgba(16, 185, 129, 0.08) !important; }
+.lesson-input-bad { border-color: #f43f5e !important; background: rgba(244, 63, 94, 0.07) !important; }
+.lesson-ask-submit {
+    align-self: flex-start;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid #171717;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.dark .lesson-ask-submit { border-color: #e5e5e5; }
+.lesson-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.lesson-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid #d4d4d4;
+    font-size: 12px;
+    color: #525252;
+    cursor: pointer;
+}
+.lesson-chip-btn .material-symbols-outlined { font-size: 15px; }
+.lesson-chip-btn.is-on { border-color: #f59e0b; color: #b45309; background: rgba(245, 158, 11, 0.10); }
+.dark .lesson-chip-btn { border-color: #404040; color: #d4d4d4; }
+
+/* Карточка: метка «из урока», своя аналогия на обороте, «переписать / не нужна» при первом знакомстве */
+.card-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.12);
+    color: #b45309;
+}
+.card-flag .material-symbols-outlined { font-size: 14px; }
+.card-analogy { padding: 10px 12px; border-radius: 12px; border: 1px dashed #d4d4d4; text-align: left; font-size: 12.5px; line-height: 1.45; }
+.dark .card-analogy { border-color: #404040; }
+.card-analogy-label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #737373; margin-bottom: 2px; }
+.card-analogy-breaks { margin-top: 6px; color: #737373; }
+.card-own-tools { display: flex; justify-content: center; gap: 14px; padding-top: 2px; }
+.card-own-tools button { font-size: 12px; color: #737373; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; background: none; border: 0; }
+.card-own-tools button:hover { color: inherit; }
+.card-rewrite { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.card-rewrite textarea { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid #d4d4d4; background: #ffffff; font-size: 13px; color: inherit; }
+.dark .card-rewrite textarea { border-color: #404040; background: #171717; }
+.card-rewrite-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.card-rewrite-actions button { padding: 6px 12px; border-radius: 10px; font-size: 12.5px; font-weight: 700; border: 1px solid #d4d4d4; cursor: pointer; }
+.card-rewrite-actions .is-primary { background: #171717; color: #ffffff; border-color: #171717; }
+.dark .card-rewrite-actions .is-primary { background: #e5e5e5; color: #0e0e0e; border-color: #e5e5e5; }

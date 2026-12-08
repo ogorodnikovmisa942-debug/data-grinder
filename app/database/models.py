@@ -84,6 +84,12 @@ class Card(Base):
     # Гиперкоррекция: до урока ученик уверенно ошибся в вопросе предтеста об этой карточке — первое повторение чуть раньше (app/services/pretest.py)
     hypercorrection = Column(Boolean, default=False, nullable=True)
 
+    # Карточка из понимания: на каком экране урока человек ошибся или удивился (такие карточки идут первыми),
+    # «не нужна» (отложена, не удалена) и своя аналогия с отметкой, где она ломается
+    lesson_flag = Column(String(16), nullable=True)                 # erred | surprised
+    is_suspended = Column(Boolean, default=False, nullable=True)    # отклонена человеком: в очередь не попадает
+    user_analogy = Column(JSON, nullable=True)                      # {"text", "breaks", "checked", "at"}
+
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")
     category = relationship("Category", back_populates="cards")
@@ -508,3 +514,43 @@ class ExamTicket(Base):
     node_ids = Column(JSON, nullable=False, default=list)  # темы графа, нужные для ответа
     status = Column(String(16), nullable=False, default="pending")  # pending | ok | missing | skipped
     card_id = Column(Integer, ForeignKey("cards.id", ondelete="SET NULL"), nullable=True)
+
+
+class LearningEvent(Base):
+    """Журнал учебных событий для аналитики: чтение экранов урока (вариант подачи текста, время, пропуски), ответы,
+    «удивило», своя аналогия, переписанные и отклонённые карточки. Без внешних ключей: аналитика переживает удаление материала."""
+    __tablename__ = "learning_events"
+    __table_args__ = (
+        Index("ix_learning_events_kind_created", "kind", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    subject = Column(String, nullable=True)
+    node_id = Column(Integer, nullable=True, index=True)
+    card_id = Column(Integer, nullable=True)
+    kind = Column(String(24), nullable=False)          # open | screen | skip | typing_skip | answer | surprise | analogy | close | complete | card_rewrite | card_reject | card_restore
+    variant = Column(String(16), nullable=True)        # typing | instant | compressed
+    screen = Column(Integer, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    words = Column(Integer, nullable=True)
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class LearnerContext(Base):
+    """Зачем человек учит предмет и что уже знает: спрашивается один раз на предмет (можно пропустить) и уходит в генерацию
+    примеров урока и в проверку своей аналогии."""
+    __tablename__ = "learner_contexts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "subject", name="uq_learner_contexts_user_subject"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    subject = Column(String, nullable=False)
+    goal = Column(Text, nullable=True)
+    known = Column(Text, nullable=True)
+    skipped = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, nullable=False)

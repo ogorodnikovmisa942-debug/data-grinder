@@ -140,6 +140,7 @@ async def get_session_cards(
     # 1. Сбор просроченных повторений (REV) текущего пользователя с упорядочиванием по темам и дидактике
     review_stmt = select(Card).filter(
         Card.user_id == current_user,
+        Card.is_suspended.isnot(True),  # «не нужна» — отложена человеком
         Card.state == 2, 
         Card.next_review <= now
     )
@@ -153,6 +154,7 @@ async def get_session_cards(
     # 2. Сбор краткосрочной памяти внутри дня (LRN) текущего пользователя
     intra_stmt = select(Card).filter(
         Card.user_id == current_user,
+        Card.is_suspended.isnot(True),
         Card.state.in_([1, 3])
     )
     if subject != 'all':
@@ -185,14 +187,16 @@ async def get_session_cards(
         # даже сверх дневной нормы (решение, начинать ли урок, принимает план дня)
         node_stmt = select(Card).filter(
             Card.user_id == current_user,
+            Card.is_suspended.isnot(True),
             Card.state == 0,
             Card.node_id == node_id,
             Card.node_id.in_(unlocked_node_ids_subquery(current_user))
-        ).order_by(Card.topological_rank.asc(), Card.id.asc())
+        ).order_by(Card.lesson_flag.is_(None), Card.topological_rank.asc(), Card.id.asc())  # сначала карточки из ошибок и удивлений урока
         new_cards = (await db.execute(node_stmt)).scalars().all()
     elif allowed_new_count > 0:
         new_stmt = select(Card).filter(
             Card.user_id == current_user,
+            Card.is_suspended.isnot(True),
             Card.state == 0,
             # Путь знаний: новые карточки узла доступны только после его урока
             or_(Card.node_id.is_(None), Card.node_id.in_(unlocked_node_ids_subquery(current_user))),
@@ -201,7 +205,7 @@ async def get_session_cards(
         )
         if subject != 'all':
             new_stmt = new_stmt.filter(Card.subject.in_(sub_aliases))
-        new_stmt = new_stmt.order_by(Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(allowed_new_count)
+        new_stmt = new_stmt.order_by(Card.lesson_flag.is_(None), Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(allowed_new_count)
         new_res = await db.execute(new_stmt)
         new_cards = new_res.scalars().all()
     elif mode == "new":
@@ -210,6 +214,7 @@ async def get_session_cards(
         extra_limit = limit or 10
         extra_stmt = select(Card).filter(
             Card.user_id == current_user,
+            Card.is_suspended.isnot(True),
             Card.state == 0,
             # Путь знаний: новые карточки узла доступны только после его урока
             or_(Card.node_id.is_(None), Card.node_id.in_(unlocked_node_ids_subquery(current_user))),
@@ -238,7 +243,7 @@ async def get_session_cards(
         # Режим "Штурм": только изученные карточки выбранного предмета (state in [1, 2, 3]); «Все предметы» — вперемешку.
         # Выборка случайная, но трудные карточки (высокая сложность, ошибки) выпадают чаще; то, что уже прошло в штурме
         # сегодня, идёт в конец — пока не пройдёт всё остальное, одни и те же карточки не возвращаются.
-        cram_stmt = select(Card).filter(Card.user_id == current_user, Card.state.in_([1, 2, 3]))
+        cram_stmt = select(Card).filter(Card.user_id == current_user, Card.state.in_([1, 2, 3]), Card.is_suspended.isnot(True))
         if subject != 'all':
             cram_stmt = cram_stmt.filter(Card.subject.in_(sub_aliases))
         cram_cards = (await db.execute(cram_stmt)).scalars().all()
@@ -413,7 +418,9 @@ async def get_session_cards(
             "answer_kind": answer_kind(c.translation),
             "layer": c.layer if c.layer is not None else 1,
             "lapses": lapses_count,
-            "is_leech": lapses_count >= 4
+            "is_leech": lapses_count >= 4,
+            "lesson_flag": c.lesson_flag,
+            "user_analogy": c.user_analogy
         })
     return result
 

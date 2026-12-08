@@ -6,13 +6,13 @@ from typing import Optional, List
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, HTTPException, status, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete, update
 
 from app.database.session import get_db
 from app.database.models import (
-    Card, ReviewLog, Phrase, Category, KnowledgeNode, KnowledgeEdge, PracticeItem, PracticeSessionLog, UserSetting, GenerationJob, utc_now
+    Card, ReviewLog, Phrase, Category, KnowledgeNode, KnowledgeEdge, PracticeItem, PracticeSessionLog, UserSetting, GenerationJob, LearningEvent, utc_now
 )
 from app.services.ai_gateway import regenerate_card_mnemonic
 from app.services.graph_service import resolve_subject_alias, get_all_subject_aliases
@@ -331,6 +331,64 @@ async def update_single_card(
 
     await db.commit()
     return {"status": "success", "card_id": card.id}
+
+
+# --- 5.5 УЧАСТИЕ В КАРТОЧКЕ: ПЕРЕПИСАТЬ СВОИМИ СЛОВАМИ ИЛИ ОТКЛОНИТЬ («НЕ НУЖНА») ---
+class CardRewriteIn(BaseModel):
+    text: str = Field(..., min_length=2, max_length=500)
+    translation: str = Field(..., min_length=1, max_length=1000)
+
+
+async def _own_card(db: AsyncSession, user_id: str, card_id: int) -> Card:
+    card = (await db.execute(select(Card).filter(Card.id == card_id, Card.user_id == user_id))).scalar_one_or_none()
+    if not card:
+        raise HTTPException(status_code=404, detail="Карточка не найдена")
+    return card
+
+
+@router.post("/cards/{card_id}/rewrite")
+async def rewrite_card(card_id: int, payload: CardRewriteIn, current_user: str = Depends(get_current_user_id),
+                       db: AsyncSession = Depends(get_db)):
+    """Переписать карточку своими словами (эффект генерации). Прогресс FSRS сохраняется; прежний текст — в журнале."""
+    await check_experiment_lock(current_user, db)
+    card = await _own_card(db, current_user, card_id)
+    new_text, new_tr = " ".join(payload.text.split()), " ".join(payload.translation.split())
+    old = {"text": card.text, "translation": card.translation}
+    card.text, card.translation = new_text, new_tr
+    # Дистракторы и тезисы проверки писались под старую формулировку ответа: с новой они могут не сойтись
+    if _norm_answer(old["translation"]) != _norm_answer(new_tr):
+        card.distractors = None
+        card.key_points = None
+    db.add(LearningEvent(user_id=current_user, subject=card.subject, node_id=card.node_id, card_id=card.id, kind="card_rewrite",
+                         payload={"old": old, "new": {"text": new_text, "translation": new_tr}, "state": card.state}))
+    await db.commit()
+    return {"status": "success", "card_id": card.id, "text": card.text, "translation": card.translation}
+
+
+def _norm_answer(text: str) -> str:
+    return " ".join(str(text or "").lower().replace("ё", "е").split()).strip(" .")
+
+
+@router.post("/cards/{card_id}/reject")
+async def reject_card(card_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """«Не нужна»: карточка откладывается (в очереди её больше нет), но не удаляется — её можно вернуть."""
+    await check_experiment_lock(current_user, db)
+    card = await _own_card(db, current_user, card_id)
+    card.is_suspended = True
+    db.add(LearningEvent(user_id=current_user, subject=card.subject, node_id=card.node_id, card_id=card.id, kind="card_reject",
+                         payload={"state": card.state, "lesson_flag": card.lesson_flag}))
+    await db.commit()
+    return {"status": "success", "card_id": card.id, "suspended": True}
+
+
+@router.post("/cards/{card_id}/restore")
+async def restore_card(card_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """Вернуть отклонённую карточку в учёбу."""
+    card = await _own_card(db, current_user, card_id)
+    card.is_suspended = False
+    db.add(LearningEvent(user_id=current_user, subject=card.subject, node_id=card.node_id, card_id=card.id, kind="card_restore"))
+    await db.commit()
+    return {"status": "success", "card_id": card.id, "suspended": False}
 
 
 # --- 6. МИГРАЦИЯ КАРТОЧЕК МЕЖДУ ПРЕДМЕТАМИ ---

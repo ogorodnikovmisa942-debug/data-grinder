@@ -118,6 +118,14 @@ class Settings:
     EXAM_PLAN_BUDGET_USD: float = float(os.getenv("EXAM_PLAN_BUDGET_USD", "0.08"))     # разбор билетов одного плана вместе с повторами и автопоиском (в ценах вне пика; в пик вдвое выше)
     EXAM_DAILY_BUDGET_USD: float = float(os.getenv("EXAM_DAILY_BUDGET_USD", "0.16"))   # разбор билетов на пользователя в сутки (в ценах вне пика)
 
+    # Урок: эксперимент с подачей текста (typing — кот печатает по буквам, instant — текст сразу, compressed — вдвое короче без вступлений).
+    # off — всем instant; user — вариант закреплён за пользователем; lesson — за парой «пользователь + урок». Назначение детерминированное.
+    LESSON_TEXT_AB: str = os.getenv("LESSON_TEXT_AB", "off").strip().lower()
+    # «Где аналогия ломается»: дешёвый вызов модели (≈ 0.01¢), не больше ANALOGY_PER_DAY в сутки на пользователя. 0 — без проверки (аналогия
+    # всё равно сохраняется)
+    ANALOGY_CHECK_ENABLED: bool = os.getenv("ANALOGY_CHECK_ENABLED", "1").lower() in ("1", "true", "yes")
+    ANALOGY_PER_DAY: int = int(os.getenv("ANALOGY_PER_DAY", "10"))
+
     # Максимальный возраст подписанного initData (Telegram кэширует WebView, поэтому с запасом)
     INIT_DATA_MAX_AGE_SECONDS: int = int(os.getenv("INIT_DATA_MAX_AGE_SECONDS", str(7 * 24 * 3600)))
 

@@ -95,6 +95,12 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE cards ADD COLUMN key_points JSON"))
         if "distractors" not in columns_cards:
             await db.execute(text("ALTER TABLE cards ADD COLUMN distractors JSON"))
+        if "lesson_flag" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN lesson_flag VARCHAR(16)"))
+        if "is_suspended" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN is_suspended BOOLEAN DEFAULT 0"))
+        if "user_analogy" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN user_analogy JSON"))
         if "hypercorrection" not in columns_cards:
             await db.execute(text("ALTER TABLE cards ADD COLUMN hypercorrection BOOLEAN"))
 

@@ -15,7 +15,7 @@ from app.database.session import AsyncSessionLocal, engine
 from app.services.ai_gateway.path_builder import VALID_RELATIONS
 from app.services.deck_import import (
     DeckAlreadyImported, DeckError, check_deck, deck_to_path_result, import_deck, list_decks, load_deck, pretest_check,
-    topic_lesson,
+    topic_lesson, topic_pretest,
 )
 from app.services.exam_prep import TICKET_ANSWER_TYPE, exam_overview, simulator_check, simulator_draw
 from app.services.knowledge_path import INTRO_KEY, complete_lesson, get_path_state, next_path_step, wipe_subject
@@ -141,6 +141,17 @@ def test_lesson_and_pretest_conversion(deck):
     assert len(result["map"]["nodes"]) == 44 and result["intro"]["screens"]
     assert {n["tier"] for n in result["map"]["nodes"]} == {0, 1}
     assert all(e["relation"] in VALID_RELATIONS for e in result["map"]["edges"])
+
+
+def test_every_topic_gets_a_new_format_pretest(deck):
+    """Вопросы колоды проходят тот же фильтр «очевидности», что и сгенерированные: у каждой темы есть предтест."""
+    for t in deck["topics"]:
+        pt = topic_pretest(t)
+        assert pt and len(pt["items"]) == len(t["pretest"]), t["key"]
+        for p, item in zip(t["pretest"], pt["items"]):
+            assert item["options"][item["answer"]] == p["correct"]
+    result = deck_to_path_result(deck)
+    assert all(result["packs"][n["key"]]["pretest"] for n in result["map"]["nodes"])
 
 
 def test_list_decks_finds_the_deck():

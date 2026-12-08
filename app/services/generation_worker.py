@@ -90,7 +90,13 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
             return
         effective_assoc = await effective_assoc_preference(db, job.user_id, job.assoc_preference)
         user_provider, key_broken = await user_key_state(db, job.user_id)
+        # Зачем человек учит предмет и что уже знает (анкета в два поля): примеры уроков берутся из его мира
+        from app.database.models import LearnerContext
+        ctx = (await db.execute(select(LearnerContext).where(
+            LearnerContext.user_id == job.user_id, LearnerContext.subject == normalize_subject(job.subject)))).scalar_one_or_none()
+        learner = {"goal": ctx.goal, "known": ctx.known} if ctx and not ctx.skipped and (ctx.goal or ctx.known) else None
         job_data = {
+            "learner": learner,
             "id": job.id,
             "user_id": job.user_id,
             "telegram_id": job.telegram_id,
@@ -129,9 +135,13 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
 
         async with AsyncSessionLocal() as db:
             course = await build_course_context(db, job_data["user_id"], job_data["subject"], exclude_source_id=job_data["replace_source_id"])
+        # Уроки с анкетой ученика личные: такую нарезку не берём из общего кэша и не кладём в него
+        personal = bool(job_data.get("learner"))
         key = job_cache_key(job_data, course, user_provider)
-        async with AsyncSessionLocal() as db:
-            result = await path_cache.load(db, key, job_data["user_id"])
+        result = None
+        if not personal:
+            async with AsyncSessionLocal() as db:
+                result = await path_cache.load(db, key, job_data["user_id"])
         if result is not None:
             print(f"[Generation Worker] Задача #{job_id}: готовая нарезка из кэша, ИИ не вызывается "
                   f"(сэкономлено ${result['from_cache']['saved_usd']:.4f}).", flush=True)
@@ -142,12 +152,15 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
                 build_kwargs = {"calls": calls, "course": course, "depth": job_data["depth"], "source_kind": job_data["source_kind"]}
                 if job_data.get("assoc_preference"):
                     build_kwargs["assoc_preference"] = job_data["assoc_preference"]
+                if job_data.get("learner"):
+                    build_kwargs["learner"] = job_data["learner"]
                 with use_provider(user_provider):
                     result = await build_learning_path(job_data["raw_text"], job_data["subject"], **build_kwargs)
             finally:
                 await _record_path_calls(job_id, job_data["user_id"], calls)
-            async with AsyncSessionLocal() as db:
-                await path_cache.store(db, key, job_data["text_hash"] or text_fingerprint(job_data["raw_text"]), job_data["user_id"], result)
+            if not personal:
+                async with AsyncSessionLocal() as db:
+                    await path_cache.store(db, key, job_data["text_hash"] or text_fingerprint(job_data["raw_text"]), job_data["user_id"], result)
 
         async with AsyncSessionLocal() as db:
             j = (await db.execute(select(GenerationJob).filter(GenerationJob.id == job_id))).scalar_one_or_none()

@@ -85,7 +85,7 @@ function renderPretestGuess() {
     const item = pt.item;
     clearLessonExtras();
     renderLessonProgress();
-    pretestSay('Прежде чем начнём — угадай. Ошибиться не страшно: так лучше запомнится.', 'think');
+    pretestSay('Сначала угадайте. Ошибка здесь полезна: так лучше запомнится.', 'think');
 
     const box = document.getElementById('lesson-options');
     if (!box) return;
@@ -94,7 +94,7 @@ function renderPretestGuess() {
         <div class="pt-guess">
             <label for="pt-guess-input" class="pt-label">Ваша догадка</label>
             <input id="pt-guess-input" class="pt-input" type="text" maxlength="120" autocomplete="off" enterkeyhint="done"
-                ${item.kind === 'number' ? 'inputmode="decimal" placeholder="Число навскидку"' : 'placeholder="Пара слов — как думаешь"'}>
+                ${item.kind === 'number' ? 'inputmode="decimal" placeholder="Число навскидку"' : 'placeholder="Пара слов — как вы думаете"'}>
         </div>`;
     const input = document.getElementById('pt-guess-input');
     const sync = () => setLessonButtons('Дальше', !!input.value.trim(), 'Не знаю');
@@ -126,10 +126,10 @@ function renderPretestAnswer() {
     const item = pt.item;
     clearLessonExtras();
     renderLessonProgress();
-    const lead = pt.guess ? `Твоя догадка: «${pt.guess}». ` : '';
-    const ask = item.kind === 'number' ? 'Теперь поставь число на шкале.'
-        : item.kind === 'order' ? 'Теперь расставь по порядку: нажимай по очереди.'
-        : 'Теперь выбери вариант.';
+    const lead = pt.guess ? `Ваша догадка: «${pt.guess}». ` : '';
+    const ask = item.kind === 'number' ? 'Теперь отметьте число на шкале.'
+        : item.kind === 'order' ? 'Теперь расставьте по порядку: нажимайте по очереди.'
+        : 'Теперь выберите вариант.';
     pretestSay(`${lead}${ask}`, 'think');
 
     const box = document.getElementById('lesson-options');
@@ -145,7 +145,7 @@ function renderPretestAnswer() {
     const conf = document.createElement('div');
     conf.className = 'pt-confidence';
     conf.setAttribute('role', 'group');
-    conf.setAttribute('aria-label', 'Насколько уверен');
+    conf.setAttribute('aria-label', 'Насколько вы уверены');
     PRETEST_CONFIDENCE.forEach(c => {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -269,7 +269,7 @@ function updatePretestButtons() {
     if (!pt || pt.step !== 'answer') return;
     const ready = pretestReady();
     if (!pt.confidence) {
-        setLessonButtons(ready ? 'Отметь: уверен или нет' : (pt.item.kind === 'order' ? 'Расставь пункты' : 'Выбери ответ'), false, null);
+        setLessonButtons(ready ? 'Отметьте: уверены или нет' : (pt.item.kind === 'order' ? 'Расставьте пункты' : 'Выберите ответ'), false, null);
         lessonState.onNext = null;
         return;
     }
@@ -312,7 +312,7 @@ function renderPretestFeedback() {
     // Старый курс: ответ не раскрываем, его даст урок и спросит ещё раз в конце
     if (item.legacy) {
         if (box) box.querySelectorAll('.pt-option').forEach((b, i) => b.classList.add(i === pt.choice ? 'lesson-option-picked' : 'lesson-option-dim'));
-        pretestSay('Запомнил твой вариант. Сейчас разберёмся, а в конце спрошу ещё раз.', 'happy', 'bounce');
+        pretestSay('Ваш вариант записан. В конце урока спрошу ещё раз.', 'happy', 'bounce');
         return;
     }
 
@@ -361,7 +361,7 @@ function renderPretestFeedback() {
     } else if (!pt.correct) {
         pretestSay(`Мимо — и это нормально, так запомнится лучше. ${answerText}`.trim(), 'think');
     } else if (sure) {
-        pretestSay(`Верно, и ты был уверен. ${answerText}`.trim(), 'happy', 'bounce');
+        pretestSay(`Верно, и вы были уверены. ${answerText}`.trim(), 'happy', 'bounce');
     } else {
         pretestSay(`Верно — чутьё не подвело. ${answerText}`.trim(), 'happy', 'bounce');
     }

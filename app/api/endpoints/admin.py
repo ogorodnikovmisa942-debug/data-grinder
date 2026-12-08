@@ -843,3 +843,21 @@ async def ai_models_report(
          "cost_usd": round(float(r[4] or 0.0), 6), "prompt_tokens": int(r[5] or 0), "cache_hit_tokens": int(r[6] or 0),
          "completion_tokens": int(r[7] or 0), "failed": int(r[8] or 0), "truncated": int(r[9] or 0)}
         for r in rows]}
+
+
+# --- 9. ЭКСПЕРИМЕНТ С ПОДАЧЕЙ ТЕКСТА УРОКА (typing | instant | compressed) ---
+
+@router.get("/lesson-experiment")
+async def get_lesson_experiment_summary(
+    days: int = Query(30, ge=1, le=365, description="За сколько последних дней"),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Сводка по вариантам: пользователи, открыто и пройдено уроков, доля прохождения, медиана мс на слово, доля «пролистанных»
+    экранов, пропуски, точность ответов; плюс счётчики правок и отказов от карточек."""
+    from datetime import timedelta
+    from app.database.models import LearningEvent
+    from app.services.lesson_flow import experiment_summary
+    since = utc_now() - timedelta(days=days)
+    rows = (await db.execute(select(LearningEvent).where(LearningEvent.created_at >= since))).scalars().all()
+    return {"status": "success", "days": days, **experiment_summary(rows)}

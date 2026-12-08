@@ -126,6 +126,19 @@ def pretest_check(p: dict) -> dict:
     return {"q": p["q"], "options": options, "answer": options.index(p["correct"]), "why": p.get("why") or ""}
 
 
+def topic_pretest(t: dict) -> dict | None:
+    """Претест колоды в формате нового предтеста (догадка, варианты, уверенность): вопросы проходят ту же проверку
+    на очевидность, что и сгенерированные. Не прошедшие остаются только вопросом урока."""
+    from app.services.ai_gateway.pretest_builder import normalize_pretest_item
+    items = []
+    for p in (t.get("pretest") or [])[:2]:
+        raw = {"k": "choice", "q": p["q"], "options": [p["correct"], *p["wrong"]], "answer": 0, "why": p.get("why") or ""}
+        item, _problems = normalize_pretest_item(raw)
+        if item:
+            items.append(item)
+    return {"items": items, "misconceptions": []} if items else None
+
+
 def topic_lesson(t: dict) -> dict:
     """Урок темы без ИИ: экран «о чём билет» и по экрану на тезис эталонного ответа; претест — вопросом урока
     (приложение задаёт первый вопрос до урока как «угадай» и повторяет в конце)."""
@@ -176,7 +189,8 @@ def deck_to_path_result(deck: dict) -> dict:
     edges = [{"from": key_by_n[e["from"]], "to": key_by_n[e["to"]], "relation": e.get("relation") or "depends_on",
               "label": (e.get("label") or "")[:60]}
              for e in deck.get("links") or [] if e.get("from") in key_by_n and e.get("to") in key_by_n]
-    packs = {t["key"]: {"lesson": topic_lesson(t), "cards": [_card_fields(c) for c in t.get("cards") or []]} for t in topics}
+    packs = {t["key"]: {"lesson": topic_lesson(t), "cards": [_card_fields(c) for c in t.get("cards") or []],
+                        "pretest": topic_pretest(t)} for t in topics}
     return {
         "map": {"title": deck.get("title") or deck["subject"], "domain": "law", "source_type": "notes",
                 "nodes": nodes, "edges": edges},

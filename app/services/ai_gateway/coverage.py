@@ -487,6 +487,14 @@ def lesson_text(lesson: dict | None) -> str:
     if not lesson:
         return ""
     parts = [str(s.get("say") or "") for s in lesson.get("screens") or []]
+    # Экран-вопрос: ответ карточки может звучать в вопросе, в верном варианте или во вписываемом слове
+    for s in lesson.get("screens") or []:
+        ask = s.get("ask") if isinstance(s, dict) else None
+        if isinstance(ask, dict):
+            opts = ask.get("options") or []
+            right = opts[ask["answer"]] if isinstance(ask.get("answer"), int) and 0 <= ask["answer"] < len(opts) else ""
+            typed = ask.get("answer") if isinstance(ask.get("answer"), str) else ""
+            parts.append(f"{ask.get('q', '')} {right} {typed}")
     for c in lesson.get("check") or []:
         parts.append(f"{c.get('q', '')} {' '.join(c.get('options') or [])} {c.get('why', '')}")
     return " ".join(parts)

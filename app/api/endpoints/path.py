@@ -1,13 +1,17 @@
 # app/api/endpoints/path.py
 """API «Пути знаний»: состояние графа предмета, урок узла и отметка о его прохождении."""
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user_id
-from app.database.models import KnowledgeNode
+from app.core.config import settings
+from app.database.models import KnowledgeNode, Card, LearningEvent, LearnerContext, utc_now
 from app.database.session import get_db
+from app.services import lesson_flow
 from app.services.knowledge_path import (
     get_path_state, is_node_open, complete_lesson, fact_texts, next_path_step, get_day_plan, get_today_summary,
     normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source,
@@ -18,8 +22,38 @@ from app.services.pretest import pretest_payload, find_item, record_attempt
 router = APIRouter()
 
 
+class LessonFlagIn(BaseModel):
+    card_id: int
+    reason: Literal["erred", "surprised"]
+
+
 class CompleteLessonIn(BaseModel):
     checkpoint_score: int = Field(0, ge=0, le=10)
+    # Карточки экранов урока, где человек ошибся или отметил «удивило»: они идут первыми и помечены
+    flags: list[LessonFlagIn] = Field(default_factory=list, max_length=60)
+
+
+class LessonEventIn(BaseModel):
+    kind: str = Field(..., max_length=24)
+    screen: int | None = Field(None, ge=0, le=200)
+    duration_ms: int | None = Field(None, ge=0, le=3_600_000)
+    words: int | None = Field(None, ge=0, le=5000)
+    payload: dict | None = None
+
+
+class LessonEventsIn(BaseModel):
+    events: list[LessonEventIn] = Field(default_factory=list, max_length=80)
+
+
+class LearnerContextIn(BaseModel):
+    goal: str = Field("", max_length=300)
+    known: str = Field("", max_length=300)
+    skip: bool = False
+
+
+class AnalogyIn(BaseModel):
+    text: str = Field(..., min_length=3, max_length=500)
+    screen: int | None = Field(None, ge=0, le=200)
 
 
 async def _get_own_node(db: AsyncSession, user_id: str, node_id: int) -> KnowledgeNode:
@@ -75,14 +109,137 @@ async def get_day(subject: str, current_user: str = Depends(get_current_user_id)
     return {**plan, "today": await get_today_summary(db, current_user, normalize_subject(subject))}
 
 
+async def _node_cards(db: AsyncSession, user_id: str, node_id: int) -> list[dict]:
+    rows = (await db.execute(
+        select(Card.id, Card.text, Card.translation, Card.distractors)
+        .where(Card.user_id == user_id, Card.node_id == node_id, Card.is_suspended.isnot(True))
+        .order_by(Card.topological_rank, Card.id)
+    )).all()
+    return [{"id": r[0], "text": r[1], "translation": r[2], "distractors": r[3]} for r in rows]
+
+
+async def get_learner_context(db: AsyncSession, user_id: str, subject: str) -> LearnerContext | None:
+    return (await db.execute(
+        select(LearnerContext).where(LearnerContext.user_id == user_id, LearnerContext.subject == normalize_subject(subject))
+    )).scalar_one_or_none()
+
+
+def _context_dict(ctx: LearnerContext | None) -> dict:
+    return {"asked": ctx is not None, "goal": (ctx.goal or "") if ctx else "", "known": (ctx.known or "") if ctx else "",
+            "skipped": bool(ctx.skipped) if ctx else False}
+
+
+def _analogy_check_on() -> bool:
+    from app.services.analogy import check_available
+    return check_available()
+
+
 @router.get("/path/node/{node_id}/lesson")
 async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
     node = await _get_own_node(db, current_user, node_id)
     is_intro = node.node_key == INTRO_KEY
     if not is_intro and not await is_node_open(db, current_user, node):
         raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
-    return {"node": node.to_dict(), "lesson": node.lesson, "intro": is_intro, "facts": fact_texts(node.facts),
-            "pretest": None if is_intro else await pretest_payload(db, node, current_user)}
+    # Урок как серия вопросов: старые уроки получают действия по эвристике, длинные реплики делятся, вариант эксперимента
+    # «compressed» сжимается без ИИ. Исходный урок в базе не меняется.
+    variant = lesson_flow.assign_variant(current_user, node.id)
+    cards = [] if is_intro else await _node_cards(db, current_user, node.id)
+    lesson = lesson_flow.present_lesson(node.lesson, cards, variant, seed=str(node.id), convert=not is_intro)
+    learner = _context_dict(await get_learner_context(db, current_user, node.subject))
+    if lesson:
+        db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="open", variant=variant,
+                             words=lesson_flow.lesson_words(lesson), payload={"intro": is_intro}))
+        await db.commit()
+    return {
+        "node": node.to_dict(), "lesson": lesson, "intro": is_intro, "facts": fact_texts(node.facts), "subject": node.subject,
+        "delivery": {"variant": variant, "typing": variant == "typing", "mode": settings.LESSON_TEXT_AB},
+        "learner_context": learner,
+        "analogy_check": _analogy_check_on(),
+        "pretest": None if is_intro else await pretest_payload(db, node, current_user),
+    }
+
+
+@router.post("/path/node/{node_id}/lesson-events")
+async def post_lesson_events(node_id: int, payload: LessonEventsIn, current_user: str = Depends(get_current_user_id),
+                             db: AsyncSession = Depends(get_db)):
+    """Чтение урока для эксперимента с подачей текста: время на экране, пропуски, ответы, «удивило», закрытие."""
+    node = await _get_own_node(db, current_user, node_id)
+    variant = lesson_flow.assign_variant(current_user, node.id)
+    saved = 0
+    for e in payload.events:
+        if e.kind not in lesson_flow.EVENT_KINDS or e.kind in ("open", "complete", "analogy", "context_saved", "context_skipped"):
+            continue          # открытие, завершение, аналогию и анкету пишет сервер сам
+        extra = e.payload if isinstance(e.payload, dict) and len(str(e.payload)) <= 2000 else None
+        db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind=e.kind, variant=variant,
+                             screen=e.screen, duration_ms=e.duration_ms, words=e.words, payload=extra))
+        saved += 1
+    await db.commit()
+    return {"status": "success", "saved": saved, "variant": variant}
+
+
+@router.get("/path/{subject}/learner-context")
+async def read_learner_context(subject: str, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    return {"subject": normalize_subject(subject), **_context_dict(await get_learner_context(db, current_user, subject))}
+
+
+@router.put("/path/{subject}/learner-context")
+async def save_learner_context(subject: str, payload: LearnerContextIn, current_user: str = Depends(get_current_user_id),
+                               db: AsyncSession = Depends(get_db)):
+    """Зачем учит и что уже знает: два поля один раз на предмет; можно пропустить (skip). Идёт в примеры уроков новых материалов
+    и в проверку своей аналогии."""
+    subject = normalize_subject(subject)
+    ctx = await get_learner_context(db, current_user, subject)
+    if not ctx:
+        ctx = LearnerContext(user_id=current_user, subject=subject)
+        db.add(ctx)
+    goal, known = " ".join(payload.goal.split()), " ".join(payload.known.split())
+    ctx.skipped = bool(payload.skip or not (goal or known))
+    if not payload.skip:
+        ctx.goal, ctx.known = goal or None, known or None
+    ctx.updated_at = utc_now()
+    db.add(LearningEvent(user_id=current_user, subject=subject, kind="context_skipped" if ctx.skipped else "context_saved"))
+    await db.commit()
+    return {"status": "success", **_context_dict(ctx)}
+
+
+@router.post("/path/node/{node_id}/analogy")
+async def submit_analogy(node_id: int, payload: AnalogyIn, current_user: str = Depends(get_current_user_id),
+                         db: AsyncSession = Depends(get_db)):
+    """Своя аналогия к теме урока: сохраняется на карточках темы (видна на обороте), дешёвая проверка называет, где она ломается."""
+    from app.services import analogy as analogy_svc
+    node = await _get_own_node(db, current_user, node_id)
+    text = " ".join(payload.text.split())
+    cards = await _node_cards(db, current_user, node.id)
+    breaks, checked, note = "", False, None
+    if analogy_svc.check_available():
+        try:
+            await analogy_svc.enforce_analogy_quota(db, current_user)
+        except HTTPException as limit:
+            note = limit.detail
+        else:
+            calls: list[dict] = []
+            ctx = await get_learner_context(db, current_user, node.subject)
+            try:
+                breaks = await analogy_svc.check_analogy(
+                    text, node.name, node.summary or "", [c["translation"] for c in cards],
+                    {"goal": ctx.goal, "known": ctx.known} if ctx else None, calls)
+                checked = bool(breaks)
+            except Exception as err:  # noqa: BLE001 — сеть, ответ без JSON: аналогия всё равно сохраняется
+                print(f"[Analogy] проверка не удалась: {err}", flush=True)
+                note = "Проверить аналогию сейчас не получилось. Она сохранена."
+            finally:
+                if calls:
+                    from app.services.generation_worker import _record_path_calls
+                    await _record_path_calls(f"{analogy_svc.ANALOGY_PREFIX}{node.id}", current_user, calls)
+    stored = {"text": text, "breaks": breaks or None, "checked": checked, "at": utc_now().isoformat(timespec="seconds")}
+    ids = [c["id"] for c in cards]
+    if ids:
+        await db.execute(update(Card).where(Card.user_id == current_user, Card.id.in_(ids)).values(user_analogy=stored))
+    db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="analogy",
+                         variant=lesson_flow.assign_variant(current_user, node.id), screen=payload.screen,
+                         words=len(text.split()), payload={"checked": checked, "cards": len(ids)}))
+    await db.commit()
+    return {"status": "success", "analogy": text, "breaks": breaks or None, "checked": checked, "cards": len(ids), "note": note}
 
 
 @router.get("/path/node/{node_id}/facts")
@@ -106,8 +263,12 @@ async def complete_node_lesson(
     if node.node_key != INTRO_KEY and not await is_node_open(db, current_user, node):
         raise HTTPException(status_code=403, detail="Узел ещё закрыт")
     await complete_lesson(db, current_user, node.id, payload.checkpoint_score)
+    flagged = await _apply_lesson_flags(db, current_user, node, payload.flags)
+    db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="complete",
+                         variant=lesson_flow.assign_variant(current_user, node.id),
+                         payload={"score": payload.checkpoint_score, "flagged": flagged}))
     await db.commit()
-    return {"status": "success", "node_id": node.id}
+    return {"status": "success", "node_id": node.id, "flagged": flagged}
 
 
 # ---------------------------------------------------------------------------
@@ -140,3 +301,21 @@ async def log_pretest_attempt(
                                    confidence=payload.confidence, time_ms=payload.time_ms)
     await db.commit()
     return {"status": "success", "correct": attempt.correct}
+
+
+async def _apply_lesson_flags(db: AsyncSession, user_id: str, node: KnowledgeNode, flags: list[LessonFlagIn]) -> int:
+    """Карточки, рождённые из ошибки или удивления на уроке: помечаются и идут первыми. «Ошибся» сильнее «удивило»."""
+    reasons: dict[int, str] = {}
+    for f in flags:
+        if reasons.get(f.card_id) != "erred":
+            reasons[f.card_id] = f.reason
+    if not reasons:
+        return 0
+    own = set((await db.execute(
+        select(Card.id).where(Card.user_id == user_id, Card.node_id == node.id, Card.id.in_(list(reasons)))
+    )).scalars().all())
+    for reason in ("surprised", "erred"):
+        ids = [cid for cid, r in reasons.items() if r == reason and cid in own]
+        if ids:
+            await db.execute(update(Card).where(Card.id.in_(ids)).values(lesson_flag=reason))
+    return len(own)

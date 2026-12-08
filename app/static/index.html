@@ -446,6 +446,8 @@
                                     <p id="card-mnemonic" class="text-xs sm:text-sm text-neutral-800 dark:text-neutral-200 leading-snug break-words"></p>
                                 </div>
                             </div>
+                            <!-- Своя аналогия и «переписать / не нужна» при первом повторении -->
+                            <div id="card-understanding" class="hidden w-full flex flex-col gap-2" data-no-swipe></div>
                         </div>
                     </div>
 
@@ -673,6 +675,15 @@
                 <div class="grid grid-cols-2 gap-2">
                     <button type="button" id="btn-assoc-visual" onclick="setAssocPreference('visual')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Образ</span><span class="cfg-option-sub">на что похоже</span></button>
                     <button type="button" id="btn-assoc-acoustic" onclick="setAssocPreference('acoustic')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Сюжет и звук</span><span class="cfg-option-sub">история, созвучие</span></button>
+                </div>
+            </div>
+
+            <!-- Текст урока: сразу целиком (по умолчанию) или печатью по буквам -->
+            <div class="cfg-card shrink-0">
+                <div class="cfg-card-head"><span class="cfg-card-title">Текст урока</span></div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="btn-lesson-text-instant" onclick="setLessonTypingPref(false)" class="cfg-option cfg-assoc cfg-option-on"><span class="cfg-option-main">Сразу</span><span class="cfg-option-sub">весь текст целиком</span></button>
+                    <button type="button" id="btn-lesson-text-typing" onclick="setLessonTypingPref(true)" class="cfg-option cfg-assoc"><span class="cfg-option-main">По буквам</span><span class="cfg-option-sub">кот печатает</span></button>
                 </div>
             </div>
 
@@ -1552,6 +1563,8 @@
                 <div class="lesson-row">
                     <div class="lesson-cat-wrap shrink-0">
                         <pre id="lesson-cat" class="lesson-cat font-mono text-primary" aria-hidden="true"></pre>
+                        <!-- Реакция кота на ответ: 1–6 слов -->
+                        <span id="lesson-cat-say" class="lesson-cat-say hidden" aria-live="polite"></span>
                     </div>
                     <div id="lesson-bubble" onclick="skipLessonTyping()" class="lesson-bubble relative flex-1 min-w-0 rounded-2xl px-4 py-3 bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 cursor-pointer">
                         <p id="lesson-text" class="lesson-text text-sm leading-relaxed" aria-live="polite"></p>
@@ -1560,6 +1573,9 @@
                 <div id="lesson-visual-slot" class="lesson-visual-slot hidden"></div>
                 <div id="lesson-focus" class="lesson-chips"></div>
                 <div id="lesson-options" class="lesson-options"></div>
+                <!-- Объяснение появляется только после попытки и отвечает на неё -->
+                <div id="lesson-explain" class="lesson-explain hidden" aria-live="polite"></div>
+                <div id="lesson-tools" class="lesson-tools hidden"></div>
                 <p id="lesson-feedback" class="hidden text-xs leading-relaxed font-mono px-1"></p>
                 <ol id="lesson-facts" class="lesson-facts hidden"></ol>
             </div>

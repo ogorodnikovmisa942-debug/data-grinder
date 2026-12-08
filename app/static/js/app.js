@@ -2211,12 +2211,13 @@ function renderCurrentCard() {
 }
 
 // Кот на карточке знакомства: реплика по фазе + реакция на прошлый ответ
+// Кот — реакция в 1–6 слов, не инструкция: что делать, говорят кнопки
 const TRAIN_CAT_LINES = {
-    preview: 'Новое понятие. Прочитай ответ и пример, потом проверим себя.',
-    askPath: 'Помнишь из урока? Сначала вспомни ответ сам, потом открой.',
-    ask: 'Попробуй вспомнить ответ, потом открой.',
-    retry: 'Второй заход. Теперь получится!',
-    revealed: 'Честно: вспомнил или нет? Ошибка тоже помогает запомнить.'
+    preview: 'Новое понятие.',
+    askPath: 'Было в уроке.',
+    ask: 'Сначала вспомнить.',
+    retry: 'Второй заход.',
+    revealed: 'Ну как, вспомнилось?'
 };
 let trainCatPending = null;
 
@@ -2238,6 +2239,125 @@ window.setCatWidget = setCatWidget;
 function setTrainCat(emotion, text, reaction) {
     setCatWidget('train-cat', 'train-cat-say', emotion, text, reaction);
 }
+
+// ---------------------------------------------------------------------------
+// Карточка из понимания: метка «ошибка / удивило на уроке», своя аналогия на обороте,
+// «переписать своими словами» и «не нужна» при первом знакомстве и первом повторении
+// ---------------------------------------------------------------------------
+const CARD_FLAG_TEXT = { erred: 'Ошибка на уроке', surprised: 'Удивило на уроке' };
+
+function cardFlagHTML(card) {
+    const text = card && CARD_FLAG_TEXT[card.lesson_flag];
+    return text ? `<span class="card-flag"><span class="material-symbols-outlined">bolt</span>${escapeHTML(text)}</span>` : '';
+}
+
+function cardAnalogyHTML(card) {
+    const a = card && card.user_analogy;
+    if (!a || !a.text) return '';
+    return `
+        <div class="card-analogy animate-fade-in">
+            <span class="card-analogy-label">Ваша аналогия</span>
+            <div>${escapeHTML(a.text)}</div>
+            ${a.breaks ? `<div class="card-analogy-breaks">Где ломается: ${escapeHTML(a.breaks)}</div>` : ''}
+        </div>`;
+}
+
+function cardOwnToolsHTML(card) {
+    if (!card || !card.id) return '';
+    return `
+        <div class="card-own-tools" data-no-swipe>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.startCardRewrite(${Number(card.id)})">Переписать своими словами</button>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.rejectCurrentCard(${Number(card.id)})">Не нужна</button>
+        </div>`;
+}
+
+// Первое знакомство и первое повторение: здесь карточку ещё не жалко переписать или убрать
+function cardIsFresh(card) {
+    return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
+}
+
+function renderCardUnderstanding(card) {
+    const el = document.getElementById('card-understanding');
+    if (!el) return;
+    const html = `${cardAnalogyHTML(card)}${cardIsFresh(card) ? cardOwnToolsHTML(card) : ''}`;
+    el.innerHTML = html;
+    el.classList.toggle('hidden', !html.trim());
+}
+
+window.startCardRewrite = function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    const introBody = document.getElementById('card-intro-body');
+    const introVisible = introBody && !document.getElementById('card-front-intro')?.classList.contains('hidden');
+    const target = introVisible ? introBody : document.getElementById('card-understanding');
+    if (!target) return;
+    target.classList.remove('hidden');
+    target.innerHTML = `
+        <form class="card-rewrite" data-no-swipe onclick="event.stopPropagation()" ontouchstart="event.stopPropagation()">
+            <label class="card-analogy-label" for="card-rewrite-front">Вопрос своими словами</label>
+            <textarea id="card-rewrite-front" rows="2" maxlength="500" data-no-swipe></textarea>
+            <label class="card-analogy-label" for="card-rewrite-back">Ответ своими словами</label>
+            <textarea id="card-rewrite-back" rows="3" maxlength="1000" data-no-swipe></textarea>
+            <div class="card-rewrite-actions">
+                <button type="button" data-no-swipe onclick="event.stopPropagation(); renderCurrentCard()">Отмена</button>
+                <button type="submit" data-no-swipe class="is-primary">Сохранить</button>
+            </div>
+        </form>`;
+    const front = document.getElementById('card-rewrite-front');
+    const back = document.getElementById('card-rewrite-back');
+    if (front) front.value = card.text || '';
+    if (back) back.value = card.translation || '';
+    const form = target.querySelector('form');
+    form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = (front.value || '').trim();
+        const translation = (back.value || '').trim();
+        if (text.length < 2 || !translation) return;
+        const btn = form.querySelector('.is-primary');
+        if (btn) { btn.disabled = true; btn.textContent = '…'; }
+        try {
+            const res = await apiFetch(`/api/cards/${cardId}/rewrite`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text, translation })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            cardsQueue.forEach(c => { if (c.id === cardId) { c.text = data.text; c.translation = data.translation; } });
+            trainCatPending = { emo: 'happy', text: 'Своими словами — крепче.', reaction: 'bounce' };
+            renderCurrentCard();
+        } catch (err) {
+            console.error('Карточка не переписалась:', err);
+            if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+            alert(String(err.message || 'Не получилось сохранить. Проверьте связь.'));
+        }
+    };
+    if (front) front.focus();
+};
+
+// «Не нужна»: карточка откладывается (не удаляется) и уходит из очереди этого подхода
+window.rejectCurrentCard = async function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    try {
+        const res = await apiFetch(`/api/cards/${cardId}/reject`, { method: 'POST' });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+    } catch (err) {
+        console.error('Карточка не отклонилась:', err);
+        alert(String(err.message || 'Не получилось. Проверьте связь.'));
+        return;
+    }
+    triggerHaptic('light');
+    for (let i = cardsQueue.length - 1; i >= currentIndex; i--) {
+        if (cardsQueue[i].id === cardId) cardsQueue.splice(i, 1);
+    }
+    trainCatPending = { emo: 'idle', text: 'Убрали.', reaction: null };
+    recalculateQueueCounters();
+    renderCurrentCard();
+};
 
 function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
     const domain = window.detectCardDomain(card);
@@ -2362,7 +2482,7 @@ function renderIntroductionCard(card) {
 
     let catEmo = 'idle', catText = '';
     if (phase === 0) {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: false });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: false }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <button onclick="event.stopPropagation(); advanceIntroduction()" class="intro-btn intro-btn-primary">
                 <span class="material-symbols-outlined">quiz</span><span>Проверить себя</span>
@@ -2370,7 +2490,7 @@ function renderIntroductionCard(card) {
         catEmo = 'talk'; catText = TRAIN_CAT_LINES.preview;
     } else if (!revealed) {
         // Место ответа — подсказка, а не вторая кнопка: «Показать ответ» внизу одна. Нажатие сюда тоже открывает ответ
-        if (bodyEl) bodyEl.innerHTML = `
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + `
             <div onclick="event.stopPropagation(); window.toggleIntroRecall()" class="intro-reveal animate-fade-in" aria-hidden="true">
                 <span class="material-symbols-outlined">visibility_off</span>
                 <span class="intro-reveal-hint">Ответ скрыт</span>
@@ -2382,7 +2502,7 @@ function renderIntroductionCard(card) {
         catEmo = 'think';
         catText = card._retry ? TRAIN_CAT_LINES.retry : (card.node_id ? TRAIN_CAT_LINES.askPath : TRAIN_CAT_LINES.ask);
     } else {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: true });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: true }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <div class="intro-grade">
                 <button onclick="event.stopPropagation(); window.failIntroduction()" class="intro-btn intro-btn-again">
@@ -2768,6 +2888,8 @@ function renderReviewCard(card) {
                 if (exampleSpeakBtn) exampleSpeakBtn.classList.add('hidden');
             }
         }
+
+        renderCardUnderstanding(card);
 
         if (cardMnemonicContainer && cardMnemonic) {
             if (card.mnemonic) {
@@ -10476,7 +10598,9 @@ function sayLesson(text, emotionAfter, reaction) {
     if (!prefersReducedMotion()) {
         restartCssAnimation(document.getElementById('lesson-bubble') || textEl, 'bubble-swap');
     }
-    if (prefersReducedMotion() || !lessonState) {
+    // Печать по буквам отнимает контроль (не пробежать глазами, не видно длину): по умолчанию текст сразу целиком.
+    // Печать — только по выбору в настройках или в варианте эксперимента «typing»
+    if (!lessonTypingEnabled() || !lessonState) {
         textEl.textContent = text;
         textEl.classList.remove('is-typing');
         setLessonCat(emotionAfter, reaction);
@@ -10507,7 +10631,10 @@ function sayLesson(text, emotionAfter, reaction) {
 }
 
 window.skipLessonTyping = function() {
-    if (lessonState && lessonState.typingDone) lessonState.typingDone();
+    if (lessonState && lessonState.typingDone) {
+        lessonLogEvent('typing_skip', { screen: lessonState.idx });
+        lessonState.typingDone();
+    }
 };
 
 function renderLessonProgress() {
@@ -10551,6 +10678,7 @@ function clearLessonExtras() {
     if (factsEl) factsEl.classList.add('hidden');
     const fb = document.getElementById('lesson-feedback');
     if (fb) fb.classList.add('hidden');
+    clearLessonAnswerArea();
 }
 
 function renderLessonVisualSlot(s, nodesByKey) {
@@ -10675,7 +10803,14 @@ function renderLessonScreen() {
     const s = lessonState.screens[lessonState.idx];
     clearLessonExtras();
     renderLessonProgress();
-    sayLesson(s.say, s.emo || 'idle');
+    lessonScreenEnter();
+    // Экран-вопрос: сначала действие, объяснение — только после попытки (renderLessonAsk в конце модуля)
+    if (s.ask) {
+        renderLessonAsk(s);
+    } else {
+        sayLesson(s.say, s.emo || 'idle');
+        setLessonReaction(null);
+    }
 
     // Понятия, о которых говорит кот, — чипы с названиями узлов графа
     const focusEl = document.getElementById('lesson-focus');
@@ -10694,6 +10829,7 @@ function renderLessonScreen() {
     const isLast = lessonState.idx === lessonState.screens.length - 1;
     const nextLabel = isLast ? (lessonState.checks.length ? 'Проверим себя' : 'Завершить урок') : 'Далее';
     setLessonButtons(nextLabel, true, lessonState.idx > 0 ? 'Назад' : null);
+    if (s.ask) syncLessonAskButtons(s);
 }
 
 // Вопрос ДО урока (эффект предтеста, Richland, Kornell & Kao, 2009): попытка угадать,
@@ -10744,11 +10880,20 @@ function answerLessonCheck(choice) {
         else btn.classList.add('lesson-option-dim');
     });
 
-    // Реакция кота на ответ — главный момент эмоций
-    let verdict = correct ? 'Верно!' : 'Не совсем.';
+    // Объяснение — ответ на выбор человека, кот только реагирует (1–6 слов)
+    const right = c.options[c.answer];
+    let verdict = correct ? `Да, «${right}».` : `Вы выбрали «${c.options[choice]}» — а верно «${right}».`;
     const pre = lessonState.idx === 0 ? lessonState.pretestChoice : null;
-    if (correct && pre !== null && pre !== c.answer) verdict = 'Верно! До урока ты выбрал другое — вот это прогресс.';
-    sayLesson(c.why ? `${verdict} ${c.why}` : verdict, correct ? 'happy' : 'confused', correct ? 'bounce' : 'shake');
+    if (correct && pre !== null && pre !== undefined && pre !== c.answer) verdict = `Да, «${right}». До урока вы выбрали другое.`;
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        explain.innerHTML = `<p class="lesson-explain-lead">${escapeHTML(verdict)}</p>${c.why ? '<p class="lesson-explain-text"></p>' : ''}`;
+        const t = explain.querySelector('.lesson-explain-text');
+        if (t) t.textContent = c.why;
+        explain.classList.remove('hidden');
+    }
+    setLessonReaction(correct ? 'glad' : 'surprised', lessonState.idx + choice);
+    lessonLogEvent('answer', { payload: { kind: 'check', correct } });
 
     const isLast = lessonState.idx === lessonState.checks.length - 1;
     setLessonButtons(isLast ? 'Завершить урок' : 'Следующий вопрос', true, null);
@@ -10762,7 +10907,7 @@ async function finishLesson() {
 
     // Нужен хотя бы один верный ответ, иначе предлагаем пройти урок ещё раз
     if (hasChecks && lessonState.score === 0) {
-        sayLesson('Хм, пока не сложилось. Давай ещё раз пробежимся по уроку — это быстро.', 'confused', 'shake');
+        sayLesson('Ни одного верного ответа. Пройти урок ещё раз — пара минут.', 'confused', 'shake');
         setLessonButtons('Пройти ещё раз', true, 'Позже');
         lessonState.onNext = () => restartLesson();
         lessonState.onSecondary = () => closeLesson();
@@ -10774,12 +10919,14 @@ async function finishLesson() {
         const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/complete`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ checkpoint_score: lessonState.score })
+            body: JSON.stringify({ checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        lessonState.completed = true;
+        lessonFlushEvents();
     } catch (e) {
         console.error('Не удалось сохранить прохождение урока:', e);
-        sayLesson('Не получилось сохранить прогресс. Проверь связь и попробуй ещё раз.', 'confused', 'shake');
+        sayLesson('Прогресс не сохранился. Проверьте связь.', 'confused', 'shake');
         setLessonButtons('Повторить', true, 'Закрыть');
         lessonState.onNext = () => finishLesson();
         lessonState.onSecondary = () => closeLesson();
@@ -10790,7 +10937,7 @@ async function finishLesson() {
     // Конспект темы: факты книги, которых нет в карточках. Читаются один раз сразу после урока, дальше доступны из графа
     if (!lessonState.intro && (lessonState.facts || []).length && !lessonState.factsShown) {
         lessonState.factsShown = true;
-        showLessonFacts(lessonState.facts, `Урок пройден!${scoreLine} Ещё конспект темы: пробеги глазами. Карточки этого не спрашивают, а на экзамене может встретиться.`,
+        showLessonFacts(lessonState.facts, `Урок пройден.${scoreLine} Конспект темы: карточки этого не спрашивают, на экзамене может быть.`,
             'Дальше', () => { lessonState.onNext = null; clearLessonExtras(); lessonTail(scoreLine); });
         return;
     }
@@ -10855,7 +11002,7 @@ function lessonTail(scoreLine) {
     // Вводный урок: карточек у него нет, дальше — первая тема пути
     if (lessonState.intro) {
         const inRun = window.pathRun && window.pathRun.active;
-        sayLesson('Теперь ты знаешь карту. Дальше будем идти по ней шаг за шагом. Начнём с первой темы?', 'happy', 'bounce');
+        sayLesson('Карта курса есть. Дальше — первая тема.', 'happy', 'bounce');
         setLessonButtons(inRun ? 'К первой теме' : 'Закрыть', true, null);
         lessonState.onNext = () => {
             closeLesson();
@@ -10866,7 +11013,7 @@ function lessonTail(scoreLine) {
     }
     // В режиме «Продолжить путь» карточки темы идут сразу: вспоминание сразу после урока
     if (window.pathRun && window.pathRun.active) {
-        sayLesson(`Урок пройден!${scoreLine} Теперь закрепим на карточках, пока свежо.`, 'happy', 'bounce');
+        sayLesson(`Урок пройден.${scoreLine} Дальше карточки, пока свежо.`, 'happy', 'bounce');
         setLessonButtons('К карточкам', true, null);
         lessonState.onNext = () => {
             setLessonButtons('…', false, null);
@@ -10876,7 +11023,7 @@ function lessonTail(scoreLine) {
     }
     // Урок и его карточки неделимы: сразу ведём к карточкам темы, пока свежо
     const kgSubject = typeof currentKgSubject !== 'undefined' ? currentKgSubject : undefined;
-    sayLesson(`Урок пройден!${scoreLine} Теперь закрепим на карточках этой темы, пока свежо.`, 'happy', 'bounce');
+    sayLesson(`Урок пройден.${scoreLine} Дальше карточки темы, пока свежо.`, 'happy', 'bounce');
     setLessonButtons('К карточкам', true, 'К графу');
     lessonState.onNext = () => {
         closeLesson();
@@ -10895,6 +11042,7 @@ function restartLesson() {
     lessonState.score = 0;
     lessonState.onNext = null;
     lessonState.onSecondary = null;
+    lessonState.attempts = {};
     renderLessonScreen();
 }
 
@@ -10914,9 +11062,14 @@ window.lessonNext = function() {
         lessonState.idx = 0;
         renderLessonScreen();
     } else if (lessonState.phase === 'screens') {
+        const cur = lessonState.screens[lessonState.idx];
+        if (cur && cur.ask && !lessonState.attempts[lessonState.idx]) return;   // сначала попытка, потом дальше
+        lessonScreenLeave();
         if (lessonState.idx < lessonState.screens.length - 1) {
             lessonState.idx += 1;
             renderLessonScreen();
+        } else if (lessonOffersAnalogy()) {
+            renderLessonAnalogy();
         } else if (lessonState.checks.length) {
             lessonState.phase = 'check';
             lessonState.idx = 0;
@@ -10941,6 +11094,7 @@ window.lessonSecondaryAction = function() {
         return;
     }
     if (lessonState.phase === 'screens' && lessonState.idx > 0) {
+        lessonScreenLeave();
         lessonState.idx -= 1;
         renderLessonScreen();
     }
@@ -10993,21 +11147,44 @@ window.openLesson = async function(nodeId) {
         answered: false,
         typingDone: null,
         onNext: null,
-        onSecondary: null
+        onSecondary: null,
+        // Урок как серия вопросов: попытки по экранам, отметки «ошибся / удивило» (→ карточки из понимания), чтение экранов
+        nodeName: data.node.name,
+        subject: data.subject || (typeof currentKgSubject !== 'undefined' ? currentKgSubject : ''),
+        delivery: data.delivery || { variant: 'instant', typing: false },
+        learnerContext: data.learner_context || { asked: true },
+        analogyCheck: !!data.analogy_check,
+        attempts: {},
+        marks: {},
+        events: [],
+        screenT0: 0,
+        analogyDone: false,
+        completed: false
     };
     const nameEl = document.getElementById('lesson-node-name');
     if (nameEl) nameEl.textContent = data.node.name;
     const tierEl = document.getElementById('lesson-tier-badge');
     if (tierEl) tierEl.textContent = data.intro ? 'Вводный урок' : (LESSON_TIER_NAMES[data.node.tier] || '');
 
+    applyLessonDeliveryMode();
     modal.classList.remove('hidden');
     // Кот появляется вместе с уроком — один раз, а не на каждой реплике
     if (!prefersReducedMotion()) restartCssAnimation(document.getElementById('lesson-cat'), 'cat-enter');
+    // Один раз на предмет: зачем учит и что уже знает (можно пропустить)
+    if (!lessonState.learnerContext.asked) {
+        renderLessonContextForm();
+        return;
+    }
     if (lessonState.phase === 'pretest') renderLessonPretest();
     else renderLessonScreen();
 };
 
 window.closeLesson = function() {
+    if (lessonState && !lessonState.completed && lessonState.screens.length) {
+        lessonScreenLeave();
+        lessonLogEvent('close', { screen: lessonState.idx, payload: { phase: lessonState.phase } });
+    }
+    lessonFlushEvents();
     clearTimeout(lessonTypeTimer);
     lessonTypeTimer = null;
     stopMascot(document.getElementById('lesson-cat'));
@@ -11020,6 +11197,447 @@ window.closeLesson = function() {
     const modal = document.getElementById('lesson-modal');
     if (modal) modal.classList.add('hidden');
 };
+
+// ============================================================================
+// УРОК КАК СЕРИЯ ВОПРОСОВ: действие → короткое объяснение как ответ на попытку → следующая мысль.
+// Кот — реакция на ответ (1–6 слов: рад / удивлён / подкалывает / нейтрален), а не автор длинных объяснений.
+// Текст по умолчанию появляется сразу целиком; печать по буквам — только по выбору в настройках
+// или в варианте эксперимента «typing» (сервер назначает вариант: delivery.variant).
+// ============================================================================
+const LESSON_TYPING_KEY = 'dg_lesson_typing';
+const LESSON_REACTIONS = {
+    glad:      { emo: 'cheer',     reaction: 'bounce', lines: ['Да!', 'В точку.', 'Так и есть.', 'Точно.'] },
+    surprised: { emo: 'surprised', reaction: 'shake',  lines: ['Ого. Неочевидно, да?', 'Хм, мимо.', 'Ловушка сработала.'] },
+    tease:     { emo: 'wink',      reaction: null,     lines: ['Почти.', 'Попались?', 'Так думают многие.'] },
+    neutral:   { emo: 'idle',      reaction: null,     lines: ['Смотрим.', 'Вот как.', 'Запомним.'] }
+};
+
+function lessonTypingPref() {
+    try { return localStorage.getItem(LESSON_TYPING_KEY) === '1'; } catch (_) { return false; }
+}
+
+function lessonTypingEnabled() {
+    if (prefersReducedMotion()) return false;
+    const d = lessonState && lessonState.delivery;
+    // Идёт эксперимент — решает вариант (иначе данные смешаются); без эксперимента — настройка пользователя
+    if (d && d.mode && d.mode !== 'off') return !!d.typing;
+    return lessonTypingPref();
+}
+
+function updateLessonTypingUI() {
+    const on = lessonTypingPref();
+    const instant = document.getElementById('btn-lesson-text-instant');
+    const typing = document.getElementById('btn-lesson-text-typing');
+    if (instant) instant.classList.toggle('cfg-option-on', !on);
+    if (typing) typing.classList.toggle('cfg-option-on', on);
+}
+
+window.setLessonTypingPref = function(on) {
+    try { localStorage.setItem(LESSON_TYPING_KEY, on ? '1' : '0'); } catch (_) { /* выбор просто не запомнится */ }
+    updateLessonTypingUI();
+};
+window.updateLessonTypingUI = updateLessonTypingUI;
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', updateLessonTypingUI);
+else updateLessonTypingUI();
+
+// «Тихий» режим (по умолчанию): кот маленький, рядом с ответом, текст — обычный блок без «хвостика» реплики.
+// Вариант «typing»: кот рассказывает, текст печатается (как было) — для сравнения в эксперименте.
+function applyLessonDeliveryMode() {
+    const modal = document.getElementById('lesson-modal');
+    if (!modal || !lessonState) return;
+    const voice = lessonTypingEnabled();
+    modal.classList.toggle('lesson-quiet', !voice);
+    modal.classList.toggle('lesson-voice', voice);
+    modal.dataset.variant = (lessonState.delivery && lessonState.delivery.variant) || 'instant';
+}
+
+function setLessonReaction(kind, seed) {
+    const line = document.getElementById('lesson-cat-say');
+    if (!kind) {
+        if (line) { line.textContent = ''; line.classList.add('hidden'); }
+        return;
+    }
+    const r = LESSON_REACTIONS[kind] || LESSON_REACTIONS.neutral;
+    const text = r.lines[Math.abs(seed || 0) % r.lines.length];
+    setLessonCat(r.emo, r.reaction);
+    if (line) {
+        line.textContent = text;
+        line.classList.remove('hidden');
+        if (!prefersReducedMotion()) restartCssAnimation(line, 'bubble-swap');
+    }
+}
+
+function clearLessonAnswerArea() {
+    ['lesson-explain', 'lesson-tools'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.innerHTML = ''; el.classList.add('hidden'); }
+    });
+    setLessonReaction(null);
+}
+
+// ---------------------------------------------------------------------------
+// Чтение: время на экране, пропуски, ответы → /lesson-events (эксперимент с подачей текста)
+// ---------------------------------------------------------------------------
+function lessonWords(text) {
+    return (String(text || '').match(/[\wА-Яа-яЁё]+/g) || []).length;
+}
+
+function lessonLogEvent(kind, extra = {}) {
+    if (!lessonState || !lessonState.events || !lessonState.nodeId) return;
+    lessonState.events.push({ kind, ...extra });
+    if (lessonState.events.length >= 25) lessonFlushEvents();
+}
+
+function lessonFlushEvents() {
+    if (!lessonState || !lessonState.events || !lessonState.events.length) return;
+    const events = lessonState.events.splice(0, lessonState.events.length);
+    try {
+        apiFetch(`/api/path/node/${lessonState.nodeId}/lesson-events`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ events }),
+            keepalive: true
+        }).catch(() => {});
+    } catch (_) { /* аналитика не мешает уроку */ }
+}
+
+function lessonScreenEnter() {
+    if (!lessonState) return;
+    lessonState.screenT0 = Date.now();
+    lessonState.screenExplainT0 = 0;
+}
+
+function lessonScreenLeave() {
+    if (!lessonState || !lessonState.screenT0 || lessonState.phase !== 'screens') return;
+    const s = lessonState.screens[lessonState.idx];
+    if (!s) return;
+    const words = lessonWords(s.say) + lessonWords(s.ask && s.ask.q);
+    const payload = { typing: lessonTypingEnabled() };
+    if (lessonState.screenExplainT0) payload.explain_ms = Date.now() - lessonState.screenExplainT0;
+    lessonLogEvent('screen', { screen: lessonState.idx, duration_ms: Date.now() - lessonState.screenT0, words, payload });
+    lessonState.screenT0 = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Экран-вопрос
+// ---------------------------------------------------------------------------
+function lessonNorm(text) {
+    return String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/,/g, '.').replace(/[^\wа-я0-9.]+/gi, ' ').trim().replace(/\.$/, '');
+}
+
+// Вписанное слово засчитывается с точностью до окончания: «массу» = «масса», «27,3» = «27.3»
+function lessonTypedMatches(value, ask) {
+    const v = lessonNorm(value);
+    if (!v) return false;
+    return [ask.answer, ...(ask.accept || [])].some(ans => {
+        const a = lessonNorm(ans);
+        if (v === a) return true;
+        if (/\d/.test(a) || v.length < 4 || a.length < 4) return false;
+        const k = Math.max(4, Math.min(v.length, a.length) - 2);
+        return v.slice(0, k) === a.slice(0, k);
+    });
+}
+
+function renderLessonAsk(s) {
+    const ask = s.ask;
+    const attempt = lessonState.attempts[lessonState.idx];
+    sayLesson(ask.q, 'think');
+    const optionsEl = document.getElementById('lesson-options');
+    if (!optionsEl) return;
+    if (ask.kind === 'choose') {
+        ask.options.forEach((opt, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'lesson-option w-full text-left rounded-xl text-sm transition-all cursor-pointer';
+            btn.style.animationDelay = prefersReducedMotion() ? '' : `${i * 45}ms`;
+            btn.textContent = opt;
+            btn.onclick = () => answerLessonAsk(i);
+            optionsEl.appendChild(btn);
+        });
+    } else {
+        const isType = ask.kind === 'type';
+        const form = document.createElement('form');
+        form.className = 'lesson-ask-form';
+        form.innerHTML = `
+            ${isType
+                ? '<input id="lesson-ask-input" class="lesson-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60" placeholder="Слово на месте ___">'
+                : '<textarea id="lesson-ask-input" class="lesson-input" rows="2" maxlength="300" placeholder="Ваш вариант — необязательно"></textarea>'}
+            <button type="submit" class="lesson-ask-submit">${isType ? 'Проверить' : 'Показать ответ'}</button>`;
+        form.onsubmit = (e) => {
+            e.preventDefault();
+            const input = document.getElementById('lesson-ask-input');
+            const value = input ? input.value.trim() : '';
+            if (isType && !value) { if (input) input.focus(); return; }
+            answerLessonAsk(value);
+        };
+        optionsEl.appendChild(form);
+    }
+    if (attempt) showLessonAskResult(s, attempt, false);
+}
+
+function syncLessonAskButtons(s) {
+    const isLast = lessonState.idx === lessonState.screens.length - 1;
+    if (lessonState.attempts[lessonState.idx]) {
+        lessonState.onSecondary = null;
+        const nextLabel = isLast ? (lessonOffersAnalogy() || lessonState.checks.length ? 'Дальше' : 'Завершить урок') : 'Далее';
+        setLessonButtons(nextLabel, true, lessonState.idx > 0 ? 'Назад' : null);
+        return;
+    }
+    setLessonButtons(s.ask.kind === 'choose' ? 'Выберите вариант' : 'Сначала ответ', false, 'Не знаю');
+    lessonState.onSecondary = () => answerLessonAsk(null);
+}
+
+// Попытка на экране: choice — индекс варианта, вписанный текст или null («Не знаю»)
+function answerLessonAsk(choice) {
+    if (!lessonState || lessonState.phase !== 'screens') return;
+    const idx = lessonState.idx;
+    const s = lessonState.screens[idx];
+    if (!s || !s.ask || lessonState.attempts[idx]) return;
+    const ask = s.ask;
+    const skipped = choice === null || choice === undefined || choice === '';
+    let correct = null;
+    if (!skipped && ask.kind === 'choose') correct = choice === ask.answer;
+    else if (!skipped && ask.kind === 'type') correct = lessonTypedMatches(choice, ask);
+    const attempt = { choice: skipped ? null : choice, correct, skipped };
+    lessonState.attempts[idx] = attempt;
+    lessonState.screenExplainT0 = Date.now();
+
+    // Ошибка и «не знаю» в вопросе с верным ответом — повод показать карточки этого экрана первыми
+    if (ask.kind !== 'think' && (correct === false || skipped)) {
+        lessonState.marks[idx] = { ...(lessonState.marks[idx] || {}), erred: true };
+    }
+    lessonLogEvent(skipped ? 'skip' : 'answer', { screen: idx, payload: { kind: ask.kind, correct, auto: !!ask.auto } });
+    showLessonAskResult(s, attempt, true);
+    syncLessonAskButtons(s);
+}
+
+function lessonEndSentence(text) {
+    const t = String(text || '').trim();
+    return !t || /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+// Объяснение — ответ на попытку: «Вы выбрали X — но …», затем сама мысль экрана
+function lessonFraming(ask, attempt) {
+    if (ask.kind === 'choose') {
+        const right = ask.options[ask.answer];
+        if (attempt.skipped) return `Верный ответ — «${right}».`;
+        if (attempt.correct) return `Да, «${right}».`;
+        const picked = ask.options[attempt.choice];
+        const why = (ask.why_not || [])[attempt.choice];
+        return why ? lessonEndSentence(`Вы выбрали «${picked}» — но ${why}`) : `Вы выбрали «${picked}» — а верно «${right}».`;
+    }
+    if (ask.kind === 'type') {
+        if (attempt.skipped) return `Ответ — «${ask.answer}».`;
+        if (attempt.correct) return `Да, «${ask.answer}».`;
+        return `Вы написали «${attempt.choice}» — а здесь «${ask.answer}».`;
+    }
+    return attempt.skipped ? '' : `Ваш вариант: «${attempt.choice}». Сравните:`;
+}
+
+function showLessonAskResult(s, attempt, fresh) {
+    const ask = s.ask;
+    if (ask.kind === 'choose') {
+        document.querySelectorAll('#lesson-options .lesson-option').forEach((btn, i) => {
+            btn.disabled = true;
+            btn.classList.remove('cursor-pointer');
+            if (i === ask.answer) btn.classList.add('lesson-option-correct');
+            else if (i === attempt.choice) btn.classList.add('lesson-option-wrong');
+            else btn.classList.add('lesson-option-dim');
+        });
+    } else {
+        const input = document.getElementById('lesson-ask-input');
+        if (input) {
+            input.value = attempt.choice || '';
+            input.disabled = true;
+            input.classList.toggle('lesson-input-ok', attempt.correct === true);
+            input.classList.toggle('lesson-input-bad', attempt.correct === false);
+        }
+        const submit = document.querySelector('#lesson-options .lesson-ask-submit');
+        if (submit) submit.remove();
+    }
+
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        const framing = lessonFraming(ask, attempt);
+        explain.innerHTML = `${framing ? `<p class="lesson-explain-lead">${escapeHTML(framing)}</p>` : ''}<p class="lesson-explain-text"></p>`;
+        explain.classList.remove('hidden');
+        const textEl = explain.querySelector('.lesson-explain-text');
+        if (textEl) textEl.textContent = s.say || '';
+        if (fresh && !prefersReducedMotion()) restartCssAnimation(explain, 'bubble-swap');
+    }
+
+    // Реакция кота — короткая, рядом с ответом
+    const seed = lessonState.idx + (attempt.choice === null ? 0 : String(attempt.choice).length);
+    let kind = 'neutral';
+    if (attempt.correct === true) kind = 'glad';
+    else if (attempt.correct === false) kind = (lessonState.idx % 2 === 0) ? 'surprised' : 'tease';
+    setLessonReaction(kind, seed);
+
+    renderLessonSurpriseToggle();
+}
+
+// «Удивило»: отметка экрана, чьи карточки пойдут первыми (неожиданное запоминается)
+function renderLessonSurpriseToggle() {
+    const tools = document.getElementById('lesson-tools');
+    if (!tools || !lessonState || lessonState.intro) return;
+    const idx = lessonState.idx;
+    const on = !!(lessonState.marks[idx] && lessonState.marks[idx].surprised);
+    tools.innerHTML = `
+        <button type="button" class="lesson-chip-btn ${on ? 'is-on' : ''}" aria-pressed="${on}" onclick="toggleLessonSurprise()">
+            <span class="material-symbols-outlined">bolt</span><span>${on ? 'Удивило — отмечено' : 'Удивило'}</span>
+        </button>`;
+    tools.classList.remove('hidden');
+}
+
+window.toggleLessonSurprise = function() {
+    if (!lessonState) return;
+    const idx = lessonState.idx;
+    const cur = lessonState.marks[idx] || {};
+    lessonState.marks[idx] = { ...cur, surprised: !cur.surprised };
+    if (!cur.surprised) lessonLogEvent('surprise', { screen: idx });
+    renderLessonSurpriseToggle();
+};
+
+// Карточки экранов, где человек ошибся или удивился: сервер ставит им флаг, и они идут первыми
+function lessonUnderstandingFlags() {
+    if (!lessonState || !lessonState.marks) return [];
+    const flags = [];
+    Object.entries(lessonState.marks).forEach(([idx, m]) => {
+        const s = lessonState.screens[Number(idx)];
+        if (!s || !Array.isArray(s.cards)) return;
+        const reason = m.erred ? 'erred' : (m.surprised ? 'surprised' : null);
+        if (!reason) return;
+        s.cards.forEach(id => flags.push({ card_id: id, reason }));
+    });
+    return flags.slice(0, 60);
+}
+
+// ---------------------------------------------------------------------------
+// Своя аналогия: после экранов, до проверки. Необязательно; дешёвая проверка «где ломается»
+// ---------------------------------------------------------------------------
+function lessonOffersAnalogy() {
+    return !!(lessonState && !lessonState.intro && !lessonState.analogyDone && lessonState.screens.length >= 2);
+}
+
+function lessonAfterScreens() {
+    lessonState.onNext = null;
+    lessonState.onSecondary = null;
+    if (lessonState.checks.length) {
+        lessonState.phase = 'check';
+        lessonState.idx = 0;
+        renderLessonCheck();
+    } else {
+        finishLesson();
+    }
+}
+
+function renderLessonAnalogy() {
+    lessonState.phase = 'analogy';
+    lessonState.analogyDone = true;
+    clearLessonExtras();
+    renderLessonProgress();
+    sayLesson(`Придумайте свою аналогию к теме «${lessonState.nodeName || 'урока'}». На что это похоже из вашей жизни?`, 'think');
+    const optionsEl = document.getElementById('lesson-options');
+    if (optionsEl) {
+        optionsEl.innerHTML = `
+            <div class="lesson-ask-form">
+                <label for="lesson-analogy-input" class="lesson-field-label">Своя аналогия — необязательно</label>
+                <textarea id="lesson-analogy-input" class="lesson-input" rows="3" maxlength="500" placeholder="Это как …"></textarea>
+            </div>`;
+        const input = document.getElementById('lesson-analogy-input');
+        if (input) input.addEventListener('input', () => {
+            const has = input.value.trim().length >= 3;
+            setLessonButtons(has ? (lessonState.analogyCheck ? 'Проверить' : 'Сохранить') : 'Пропустить', true, has ? 'Пропустить' : null);
+        });
+    }
+    setLessonButtons('Пропустить', true, null);
+    lessonState.onSecondary = () => { lessonLogEvent('analogy_skip'); lessonAfterScreens(); };
+    lessonState.onNext = () => {
+        const input = document.getElementById('lesson-analogy-input');
+        const text = input ? input.value.trim() : '';
+        if (text.length < 3) { lessonLogEvent('analogy_skip'); lessonAfterScreens(); return; }
+        submitLessonAnalogy(text);
+    };
+}
+
+async function submitLessonAnalogy(text) {
+    setLessonButtons('…', false, null);
+    const input = document.getElementById('lesson-analogy-input');
+    if (input) input.disabled = true;
+    let data = null;
+    try {
+        const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/analogy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text })
+        });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    } catch (e) {
+        console.error('Аналогия не сохранилась:', e);
+        if (input) input.disabled = false;
+        setLessonButtons('Повторить', true, 'Пропустить');
+        return;
+    }
+    if (!lessonState) return;
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        const lead = data.breaks ? 'Где аналогия ломается:' : (data.note || 'Сохранено. Аналогия будет на обороте карточек темы.');
+        explain.innerHTML = `<p class="lesson-explain-lead">${escapeHTML(lead)}</p>${data.breaks ? '<p class="lesson-explain-text"></p>' : ''}`;
+        const t = explain.querySelector('.lesson-explain-text');
+        if (t) t.textContent = data.breaks;
+        explain.classList.remove('hidden');
+    }
+    setLessonReaction(data.breaks ? 'tease' : 'glad', text.length);
+    setLessonButtons(lessonState.checks.length ? 'Проверим себя' : 'Завершить урок', true, null);
+    lessonState.onSecondary = null;
+    lessonState.onNext = () => lessonAfterScreens();
+}
+
+// ---------------------------------------------------------------------------
+// Контекст ученика: один раз на предмет, два поля, можно пропустить
+// ---------------------------------------------------------------------------
+function lessonStartAfterContext() {
+    lessonState.onNext = null;
+    lessonState.onSecondary = null;
+    lessonState.learnerContext = { ...(lessonState.learnerContext || {}), asked: true };
+    if (lessonState.phase === 'pretest') renderLessonPretest();
+    else renderLessonScreen();
+}
+
+function renderLessonContextForm() {
+    clearLessonExtras();
+    renderLessonProgress();
+    sayLesson('Два вопроса один раз на предмет — по ним подберём примеры в новых уроках.', 'idle');
+    const optionsEl = document.getElementById('lesson-options');
+    if (optionsEl) {
+        optionsEl.innerHTML = `
+            <div class="lesson-ask-form">
+                <label for="lesson-ctx-goal" class="lesson-field-label">Зачем вы это учите?</label>
+                <input id="lesson-ctx-goal" class="lesson-input" type="text" maxlength="300" placeholder="Экзамен в июне, работа, интерес…">
+                <label for="lesson-ctx-known" class="lesson-field-label">Что уже знаете по теме?</label>
+                <input id="lesson-ctx-known" class="lesson-input" type="text" maxlength="300" placeholder="Ничего / школьный курс / работаю с этим">
+            </div>`;
+    }
+    setLessonButtons('Сохранить', true, 'Пропустить');
+    const save = async (skip) => {
+        const goal = skip ? '' : ((document.getElementById('lesson-ctx-goal') || {}).value || '').trim();
+        const known = skip ? '' : ((document.getElementById('lesson-ctx-known') || {}).value || '').trim();
+        setLessonButtons('…', false, null);
+        try {
+            await apiFetch(`/api/path/${encodeURIComponent(lessonState.subject || 'all')}/learner-context`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ goal, known, skip: skip || !(goal || known) })
+            });
+        } catch (e) {
+            console.error('Контекст не сохранился:', e);   // урок не блокируем: спросим в следующий раз
+        }
+        if (lessonState) lessonStartAfterContext();
+    };
+    lessonState.onNext = () => save(false);
+    lessonState.onSecondary = () => save(true);
+}
 // ============================================================================
 // ПРЕДТЕСТ ТЕМЫ: вопрос ДО урока, который полезно немного «проиграть».
 // Шаг 1 — своя догадка без вариантов (по форме вариантов не угадать; «Не знаю» — один тап).
@@ -11107,7 +11725,7 @@ function renderPretestGuess() {
     const item = pt.item;
     clearLessonExtras();
     renderLessonProgress();
-    pretestSay('Прежде чем начнём — угадай. Ошибиться не страшно: так лучше запомнится.', 'think');
+    pretestSay('Сначала угадайте. Ошибка здесь полезна: так лучше запомнится.', 'think');
 
     const box = document.getElementById('lesson-options');
     if (!box) return;
@@ -11116,7 +11734,7 @@ function renderPretestGuess() {
         <div class="pt-guess">
             <label for="pt-guess-input" class="pt-label">Ваша догадка</label>
             <input id="pt-guess-input" class="pt-input" type="text" maxlength="120" autocomplete="off" enterkeyhint="done"
-                ${item.kind === 'number' ? 'inputmode="decimal" placeholder="Число навскидку"' : 'placeholder="Пара слов — как думаешь"'}>
+                ${item.kind === 'number' ? 'inputmode="decimal" placeholder="Число навскидку"' : 'placeholder="Пара слов — как вы думаете"'}>
         </div>`;
     const input = document.getElementById('pt-guess-input');
     const sync = () => setLessonButtons('Дальше', !!input.value.trim(), 'Не знаю');
@@ -11148,10 +11766,10 @@ function renderPretestAnswer() {
     const item = pt.item;
     clearLessonExtras();
     renderLessonProgress();
-    const lead = pt.guess ? `Твоя догадка: «${pt.guess}». ` : '';
-    const ask = item.kind === 'number' ? 'Теперь поставь число на шкале.'
-        : item.kind === 'order' ? 'Теперь расставь по порядку: нажимай по очереди.'
-        : 'Теперь выбери вариант.';
+    const lead = pt.guess ? `Ваша догадка: «${pt.guess}». ` : '';
+    const ask = item.kind === 'number' ? 'Теперь отметьте число на шкале.'
+        : item.kind === 'order' ? 'Теперь расставьте по порядку: нажимайте по очереди.'
+        : 'Теперь выберите вариант.';
     pretestSay(`${lead}${ask}`, 'think');
 
     const box = document.getElementById('lesson-options');
@@ -11167,7 +11785,7 @@ function renderPretestAnswer() {
     const conf = document.createElement('div');
     conf.className = 'pt-confidence';
     conf.setAttribute('role', 'group');
-    conf.setAttribute('aria-label', 'Насколько уверен');
+    conf.setAttribute('aria-label', 'Насколько вы уверены');
     PRETEST_CONFIDENCE.forEach(c => {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -11291,7 +11909,7 @@ function updatePretestButtons() {
     if (!pt || pt.step !== 'answer') return;
     const ready = pretestReady();
     if (!pt.confidence) {
-        setLessonButtons(ready ? 'Отметь: уверен или нет' : (pt.item.kind === 'order' ? 'Расставь пункты' : 'Выбери ответ'), false, null);
+        setLessonButtons(ready ? 'Отметьте: уверены или нет' : (pt.item.kind === 'order' ? 'Расставьте пункты' : 'Выберите ответ'), false, null);
         lessonState.onNext = null;
         return;
     }
@@ -11334,7 +11952,7 @@ function renderPretestFeedback() {
     // Старый курс: ответ не раскрываем, его даст урок и спросит ещё раз в конце
     if (item.legacy) {
         if (box) box.querySelectorAll('.pt-option').forEach((b, i) => b.classList.add(i === pt.choice ? 'lesson-option-picked' : 'lesson-option-dim'));
-        pretestSay('Запомнил твой вариант. Сейчас разберёмся, а в конце спрошу ещё раз.', 'happy', 'bounce');
+        pretestSay('Ваш вариант записан. В конце урока спрошу ещё раз.', 'happy', 'bounce');
         return;
     }
 
@@ -11383,7 +12001,7 @@ function renderPretestFeedback() {
     } else if (!pt.correct) {
         pretestSay(`Мимо — и это нормально, так запомнится лучше. ${answerText}`.trim(), 'think');
     } else if (sure) {
-        pretestSay(`Верно, и ты был уверен. ${answerText}`.trim(), 'happy', 'bounce');
+        pretestSay(`Верно, и вы были уверены. ${answerText}`.trim(), 'happy', 'bounce');
     } else {
         pretestSay(`Верно — чутьё не подвело. ${answerText}`.trim(), 'happy', 'bounce');
     }
@@ -11459,52 +12077,52 @@ function describePathStep(step, isFirst) {
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} на повторение`,
                 say: isFirst
-                    ? 'Начнём с разминки: вспомним то, что пора повторить. Это быстро.'
-                    : 'Ещё один короткий подход повторений — и дальше.',
+                    ? 'Сначала разминка.'
+                    : 'Ещё подход — и дальше.',
                 emo: 'talk'
             };
         case 'cards':
             return {
                 name: `«${step.node_name}» · ${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')}`,
-                say: 'Закрепим тему на карточках: вспоминать сразу после урока полезнее, чем перечитывать.',
+                say: 'Закрепим, пока свежо.',
                 emo: 'happy'
             };
         case 'intro':
             return {
                 name: step.node_name || 'Знакомство с курсом',
-                say: 'Прежде чем начнём — короткая экскурсия: сколько здесь материала, из каких частей он состоит и в каком порядке мы пойдём. Пара минут, без вопросов.',
+                say: 'Сначала карта курса. Пара минут.',
                 emo: 'talk'
             };
         case 'lesson':
             return {
                 name: step.cards ? `${step.node_name} · ${step.cards} ${pathRunPlural(step.cards, 'карточка', 'карточки', 'карточек')}` : step.node_name,
-                say: 'Новая тема! Сначала угадай ответ, потом я объясню. Минуты три.',
+                say: 'Новая тема. Сначала угадать.',
                 emo: 'surprised'
             };
         case 'practice':
             return {
                 name: `${n} ${pathRunPlural(n, 'задание', 'задания', 'заданий')} вперемешку`,
                 say: step.plan_id
-                    ? 'Практика по темам билетов: учимся отличать похожее. Ошибаться здесь нормально.'
-                    : 'Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально.',
+                    ? 'Похожее по билетам. Ошибаться можно.'
+                    : 'Отличаем похожее. Ошибаться можно.',
                 emo: 'think'
             };
         case 'recap':
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} из выученного сегодня`,
-                say: 'Последний подход: вспомним ещё раз то, что учили сегодня. После паузы это запоминается заметно крепче.',
+                say: 'Последний повтор на сегодня.',
                 emo: 'happy'
             };
         case 'ticket':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} письменно`,
-                say: 'Темы для билета пройдены — теперь сам билет. Ответь своими словами, как на экзамене, а я сверю с ключевыми тезисами.',
+                say: 'Теперь сам билет. Своими словами.',
                 emo: 'think'
             };
         case 'drill':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} на прогон`,
-                say: 'Экзамен скоро — прогоняем билеты. Начнём с тех, что держатся слабее всего.',
+                say: 'Прогоняем слабые билеты.',
                 emo: 'surprised'
             };
         default:
