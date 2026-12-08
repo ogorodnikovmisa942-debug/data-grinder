@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey, JSON, Index, Text, UniqueConstraint, func
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey, JSON, Index, Text, UniqueConstraint, LargeBinary, func
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.database.session import Base
@@ -175,6 +175,11 @@ class UserSetting(Base):
     timezone = Column(String(64), nullable=True)  # IANA, например Europe/Moscow: границы суток и уведомления
     plan = Column(String(12), nullable=True)      # free | paid (пусто = free); пока нет оплаты, выставляет администратор
     plan_until = Column(DateTime, nullable=True)  # платный тариф действует до этого момента (пусто = без срока)
+    # Свой ключ ИИ (OpenAI-совместимый API): нарезка за счёт пользователя. Ключ хранится зашифрованным (app/services/user_ai_key.py)
+    # и наружу отдаётся только замаскированным
+    ai_key_enc = Column(Text, nullable=True)
+    ai_base_url = Column(String(200), nullable=True)   # пусто — DeepSeek
+    ai_model = Column(String(64), nullable=True)       # пусто — deepseek-flash
 
 
 class GenerationJob(Base):
@@ -239,6 +244,25 @@ class AiTelemetryLog(Base):
     status = Column(String(32), default="success", nullable=False)  # success, json_parse_error, rate_limit, fallback_cascade, failed
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+    stage = Column(String(24), nullable=True)      # этап нарезки: map, cards, facts, audit, lesson… (сравнение моделей по цене)
+    paid_by = Column(String(8), nullable=True)     # "user" — вызов на ключе пользователя (не расход владельца); пусто — владелец
+
+
+class PathCache(Base):
+    """Готовая нарезка материала: тот же текст с теми же настройками и моделями не режется повторно, карточки копируются
+    в таблицы нового владельца (app/services/ai_gateway/path_cache.py)."""
+    __tablename__ = "path_cache"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    cache_key = Column(String(64), unique=True, index=True, nullable=False)
+    text_hash = Column(String(64), index=True, nullable=False)
+    owner_user_id = Column(String(64), nullable=False, index=True)   # чья задача построила нарезку
+    result_z = Column(LargeBinary, nullable=False)                   # результат build_learning_path, JSON в zlib
+    cards_count = Column(Integer, default=0, nullable=False)
+    cost_usd = Column(Float, default=0.0, nullable=False)            # сколько стоила нарезка (сэкономлено при каждом попадании)
+    hits = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    last_hit_at = Column(DateTime, nullable=True)
 
 
 class InviteCode(Base):

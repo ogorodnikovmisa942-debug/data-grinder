@@ -52,6 +52,31 @@ class Settings:
     DEEPSEEK_PRICE_CACHE_MISS: float = float(os.getenv("DEEPSEEK_PRICE_CACHE_MISS", "0.30"))
     DEEPSEEK_PRICE_OUTPUT: float = float(os.getenv("DEEPSEEK_PRICE_OUTPUT", "1.20"))
 
+    # Основной поставщик вместо DeepSeek: AI_PROVIDER=openai_compatible + адрес с /v1 (Ollama: http://localhost:11434/v1,
+    # LM Studio: http://localhost:1234/v1, vLLM). Ключ необязателен для локальной модели. Пусто/deepseek — как раньше.
+    AI_BASE_URL: str = os.getenv("AI_BASE_URL", "").strip().strip('"\'')
+    AI_API_KEY: str = os.getenv("AI_API_KEY", "").strip().strip('"\'')
+    AI_MODEL: str = os.getenv("AI_MODEL", "").strip().strip('"\'')
+    AI_JSON_MODE: bool = os.getenv("AI_JSON_MODE", "1").lower() in ("1", "true", "yes")   # 0 — не слать response_format (LM Studio)
+    # Модели по этапам нарезки (ai_gateway/routing.py). AI_MODEL_CHEAP пусто — «дешёвые» этапы идут основной моделью (как раньше).
+    # AI_CHEAP_BASE_URL/KEY — если дешёвая модель у другого поставщика (совместимого с OpenAI); пусто — у основного.
+    AI_MODEL_CHEAP: str = os.getenv("AI_MODEL_CHEAP", "").strip().strip('"\'')
+    AI_CHEAP_BASE_URL: str = os.getenv("AI_CHEAP_BASE_URL", "").strip().strip('"\'')
+    AI_CHEAP_API_KEY: str = os.getenv("AI_CHEAP_API_KEY", "").strip().strip('"\'')
+    AI_STAGE_TIERS: str = os.getenv("AI_STAGE_TIERS", "").strip()      # «facts=main,lesson=cheap,audit=имя-модели» поверх умолчаний
+    AI_MODEL_PRICES: str = os.getenv("AI_MODEL_PRICES", "").strip()    # «qwen-turbo=0.02/0.05/0.2;llama3.1:8b=0/0/0» — $ за 1 млн: хит/мисс/вывод
+
+    # Свой ключ ИИ пользователя (настройки → «Свой ключ ИИ»): нарезка за его счёт, без квот и ожидания скидки.
+    BYOK_ENABLED: bool = os.getenv("BYOK_ENABLED", "1").lower() in ("1", "true", "yes")
+    # Чем шифруются ключи пользователей в базе. Пусто — производный от TELEGRAM_BOT_TOKEN (смена токена = ключи вводятся заново)
+    AI_KEY_SECRET: str = os.getenv("AI_KEY_SECRET", "").strip().strip('"\'')
+
+    # Кэш нарезки: тот же текст с теми же настройками не режется повторно (ai_gateway/path_cache.py).
+    PATH_CACHE: bool = os.getenv("PATH_CACHE", "1").lower() in ("1", "true", "yes")
+    # Готовая нарезка того же текста другого пользователя: получить её может только тот, у кого уже есть точно такой же текст
+    PATH_CACHE_SHARED: bool = os.getenv("PATH_CACHE_SHARED", "1").lower() in ("1", "true", "yes")
+    PATH_CACHE_VERSION: str = os.getenv("PATH_CACHE_VERSION", "").strip()   # любое новое значение — забыть весь кэш
+
     WEBAPP_URL: str = os.getenv("WEBAPP_URL", "https://datagrinder.site").strip().strip('"\'')
     ADMIN_TOKEN: str = os.getenv("ADMIN_TOKEN", "").strip().strip('"\'')
     ADMIN_TELEGRAM_ID: str = os.getenv("ADMIN_TELEGRAM_ID", "")

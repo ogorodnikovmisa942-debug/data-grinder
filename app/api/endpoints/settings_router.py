@@ -1,6 +1,6 @@
 # app/api/endpoints/settings_router.py
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from app.services.generation_worker import is_deepseek_offpeak
 from app.services.card_db_sync import check_experiment_lock, get_user_experiment_status
 from app.core.auth import get_current_user_id
 from app.core.config import settings
+from app.core.limiter import limiter
 
 router = APIRouter()
 
@@ -74,6 +75,8 @@ async def get_config(
         current_subject_limit = settings.EXPERIMENT_DAILY_LIMIT
         daily_limit = settings.EXPERIMENT_DAILY_LIMIT
 
+    from app.services.user_ai_key import has_user_key
+    own_key = await has_user_key(db, current_user)
     return {
         "daily_limit": current_subject_limit, 
         "focus_mode_default": False,
@@ -82,17 +85,19 @@ async def get_config(
         "is_experiment_participant": is_part,
         "experiment_phase": phase,
         "is_experiment_locked": bool(is_part and phase == 1),
-        **_import_schedule(current_user),
+        "has_ai_key": own_key,
+        **_import_schedule(current_user, own_key),
     }
 
 
-def _import_schedule(user_id: str) -> dict:
-    """Когда загруженный материал пойдёт в работу: форма загрузки пишет это одной строкой вместо выбора «сейчас / ночью»."""
+def _import_schedule(user_id: str, own_key: bool = False) -> dict:
+    """Когда загруженный материал пойдёт в работу: форма загрузки пишет это одной строкой вместо выбора «сейчас / ночью».
+    Со своим ключом ИИ материал не ждёт часов скидки."""
     from app.services.card_db_sync import is_admin_or_dev
     from app.services.generation_worker import is_deepseek_offpeak
     from app.services.ai_gateway.client import format_offpeak_start_msk
     return {
-        "offpeak_only": bool(settings.OFFPEAK_ONLY and not is_admin_or_dev(user_id)),
+        "offpeak_only": bool(settings.OFFPEAK_ONLY and not is_admin_or_dev(user_id) and not own_key),
         "offpeak_now": is_deepseek_offpeak(),
         "offpeak_start": format_offpeak_start_msk(),
     }
@@ -136,6 +141,37 @@ async def get_usage(current_user: str = Depends(get_current_user_id), db: AsyncS
     """Тариф, лимиты и расход ИИ за текущий месяц (для экрана «Тариф»)."""
     from app.services.quota import overview
     return await overview(db, current_user)
+
+
+class AiKeyIn(BaseModel):
+    api_key: str
+    base_url: str = ""          # пусто — DeepSeek
+    model: str = ""             # пусто — deepseek-flash
+
+
+@router.get("/config/ai-key")
+async def get_ai_key(current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """Свой ключ ИИ: есть ли он (только маска), адрес и модель. Сам ключ не отдаётся никогда."""
+    from app.services.user_ai_key import key_status
+    return {"status": "success", **(await key_status(db, current_user))}
+
+
+@router.post("/config/ai-key")
+@limiter.limit("20/hour")
+async def set_ai_key(request: Request, payload: AiKeyIn, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """Сохраняет свой ключ ИИ после пробного вызова в несколько токенов (за счёт пользователя, доли цента)."""
+    from app.services.user_ai_key import UserKeyError, save_user_key
+    try:
+        status = await save_user_key(db, current_user, payload.api_key, payload.base_url, payload.model)
+    except UserKeyError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success", **status}
+
+
+@router.delete("/config/ai-key")
+async def delete_ai_key(current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    from app.services.user_ai_key import delete_user_key
+    return {"status": "success", **(await delete_user_key(db, current_user))}
 
 
 @router.get("/config/ai-provider")

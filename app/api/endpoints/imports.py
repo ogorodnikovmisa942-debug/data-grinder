@@ -58,10 +58,15 @@ def get_is_offpeak() -> bool:
         return is_deepseek_offpeak()
 
 
-def plan_queue(is_deferred_requested: bool, char_count: int) -> tuple[bool, bool, bool, str]:
+def plan_queue(is_deferred_requested: bool, char_count: int, payer: str = "owner") -> tuple[bool, bool, bool, str]:
     """«Путь знаний» строит только фоновый воркер по всему материалу.
+    payer — кто платит за нарезку (ai_payer): «cache» — готовая нарезка, ИИ не нужен; «user» — свой ключ пользователя.
     Возвращает (отложить до скидки, берём сразу, скидка сейчас, сообщение пользователю)."""
     is_offpeak = get_is_offpeak()
+    if payer == "cache":
+        return False, True, is_offpeak, "Этот материал уже нарезан: карточки будут готовы через несколько секунд, ИИ не понадобится."
+    if payer == "user" and not is_deferred_requested:
+        return False, True, is_offpeak, f"Материал ({char_count} знаков) взят в работу на вашем ключе ИИ: строю путь знаний."
     if is_offpeak:
         return False, True, True, f"🔥 Скидка 50% активна! Материал ({char_count} знаков) взят в работу: ИИ строит путь знаний."
     if is_deferred_requested:
@@ -70,9 +75,29 @@ def plan_queue(is_deferred_requested: bool, char_count: int) -> tuple[bool, bool
     return False, True, False, f"Материал ({char_count} знаков) взят в работу по пиковому тарифу: ИИ строит путь знаний."
 
 
-async def guard_new_job(db: AsyncSession, user_id: str, char_count: int, is_deferred: bool = False) -> bool:
+async def ai_payer(db: AsyncSession, user_id: str, subject: str, text_hash: str, replace_source_id: int | None,
+                   depth: str | None, source_kind: str | None, assoc: str | None) -> str:
+    """Кто заплатит за нарезку: «cache» — такая нарезка уже есть (тот же текст, настройки, курс и модели), расход 0;
+    «user» — у пользователя свой ключ ИИ; «owner» — ключ владельца (квоты и часы скидки)."""
+    from app.services.ai_gateway import path_cache
+    from app.services.generation_worker import effective_assoc_preference, job_cache_key
+    from app.services.knowledge_path import build_course_context
+    from app.services.user_ai_key import get_user_provider
+    provider = await get_user_provider(db, user_id)
+    if settings.PATH_CACHE:
+        course = await build_course_context(db, user_id, subject, exclude_source_id=replace_source_id)
+        job = {"text_hash": text_hash, "depth": depth, "source_kind": source_kind,
+               "assoc_preference": await effective_assoc_preference(db, user_id, assoc)}
+        if await path_cache.has(db, job_cache_key(job, course, provider), user_id):
+            return "cache"
+    return "user" if provider else "owner"
+
+
+async def guard_new_job(db: AsyncSession, user_id: str, char_count: int, is_deferred: bool = False, payer: str = "owner") -> bool:
     """Не даёт одному пользователю сжечь бюджет ИИ: лимит размера, активных задач и задач в час, тариф и месячная квота.
-    Возвращает, можно ли обработать материал сразу (иначе — только в ночной очереди со скидкой)."""
+    Возвращает, можно ли обработать материал сразу (иначе — только в ночной очереди со скидкой).
+    Нарезка не за счёт владельца (payer «user» — свой ключ, «cache» — готовая) не тратит квоту и не ждёт часов скидки;
+    лимиты размера, активных задач и задач в час остаются: воркер один на всех."""
     from app.services.card_db_sync import is_admin_or_dev
     from app.services.quota import enforce_new_job
     if char_count > settings.MAX_IMPORT_CHARS:
@@ -82,7 +107,8 @@ async def guard_new_job(db: AsyncSession, user_id: str, char_count: int, is_defe
         )
     if is_admin_or_dev(user_id):
         return True
-    instant_allowed = await enforce_new_job(db, user_id, char_count, is_deferred)
+    owner_pays = payer == "owner"
+    instant_allowed = await enforce_new_job(db, user_id, char_count, is_deferred) if owner_pays else True
     active = (await db.execute(
         select(func.count(GenerationJob.id)).where(
             GenerationJob.user_id == user_id, GenerationJob.status.in_(("pending", "processing"))
@@ -97,6 +123,8 @@ async def guard_new_job(db: AsyncSession, user_id: str, char_count: int, is_defe
     )).scalar() or 0
     if recent >= settings.MAX_JOBS_PER_HOUR:
         raise HTTPException(status_code=429, detail="Слишком много загрузок за час. Попробуйте позже.")
+    if not owner_pays:
+        return True
     if settings.OFFPEAK_ONLY:
         # Пока нет оплаты — только в часы скидки: в пик задача ждёт в очереди, вне пика plan_queue берёт её сразу
         return False
@@ -139,6 +167,14 @@ def job_options(depth: str | None, source_kind: str | None, granularity_mode: st
         d = _DEPTH_BY_PRESET.get((granularity_mode or "").strip().lower(), "standard")
     k = (source_kind or "").strip().lower()
     return d, (k if k in KINDS else None)
+
+
+def default_subject(name: str) -> str:
+    """Предмет не выбран — называем его по файлу или первой строке текста: на один ввод меньше до первой карточки."""
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", (name or "").strip())
+    base = re.sub(r"[_\-.=]+", " ", base)
+    base = re.sub(r"\s+", " ", base).strip()[:40].strip()
+    return base.lower() or "новый предмет"
 
 
 def _normalize_assoc_preference(value: str | None) -> str | None:
@@ -212,11 +248,15 @@ async def import_raw_text(
     
     target_sub = resolve_subject_alias(payload.subject.strip().lower())
     if not target_sub:
-        return {"status": "error", "message": "Целевой предмет не выбран. Выберите предмет из списка или укажите новый."}
+        first_line = next((l.strip() for l in payload.text.strip().split("\n") if l.strip() and not l.strip().startswith(("===", "---"))), "")
+        target_sub = resolve_subject_alias(default_subject(first_line))
 
     target = await resolve_import_target(db, current_user, target_sub, payload.text, payload.confirm_replace)
-    instant_ok = await guard_new_job(db, current_user, len(payload.text.strip()), payload.is_deferred)
-    effective_deferred, is_immediate, is_offpeak, msg = plan_queue(payload.is_deferred or not instant_ok, len(payload.text.strip()))
+    depth, source_kind = job_options(payload.depth, payload.source_kind, payload.granularity_mode)
+    assoc = _normalize_assoc_preference(payload.assoc_preference)
+    payer = await ai_payer(db, current_user, target_sub, target["text_hash"], target["replace_source_id"], depth, source_kind, assoc)
+    instant_ok = await guard_new_job(db, current_user, len(payload.text.strip()), payload.is_deferred, payer=payer)
+    effective_deferred, is_immediate, is_offpeak, msg = plan_queue(payload.is_deferred or not instant_ok, len(payload.text.strip()), payer)
 
     meaningful_lines = [
         l.strip() for l in payload.text.strip().split("\n")
@@ -242,9 +282,9 @@ async def import_raw_text(
         source_name=extracted_theme,
         text_hash=target["text_hash"],
         replace_source_id=target["replace_source_id"],
-        depth=job_options(payload.depth, payload.source_kind, payload.granularity_mode)[0],
-        source_kind=job_options(payload.depth, payload.source_kind, payload.granularity_mode)[1],
-        assoc_preference=_normalize_assoc_preference(payload.assoc_preference),
+        depth=depth,
+        source_kind=source_kind,
+        assoc_preference=assoc,
         status="pending"
     )
     db.add(job)
@@ -258,6 +298,7 @@ async def import_raw_text(
         "theme": job.theme,
         "is_immediate": is_immediate,
         "is_offpeak": is_offpeak,
+        "ai_payer": payer,
         "message": msg
     }
 
@@ -329,9 +370,8 @@ async def import_file_at_code_level(
     if len(upload_list) > settings.MAX_IMPORT_FILES:
         raise HTTPException(status_code=413, detail=f"Слишком много файлов за раз (максимум {settings.MAX_IMPORT_FILES}).")
 
-    target_sub = resolve_subject_alias(str(form.get("subject", "")).strip().lower())
-    if not target_sub:
-        raise HTTPException(status_code=400, detail="Целевой предмет не выбран. Выберите предмет из списка или укажите новый.")
+    target_sub = resolve_subject_alias(str(form.get("subject", "")).strip().lower()) or \
+        resolve_subject_alias(default_subject(upload_list[0].filename or ""))
 
     density = str(form.get("density", "medium"))
     volume = str(form.get("volume", "auto"))
@@ -459,8 +499,11 @@ async def import_file_at_code_level(
         combined_text = "\n\n".join(all_extracted_texts)
         target = await resolve_import_target(db, current_user, target_sub, combined_text,
                                              str(form.get("confirm_replace", "")).lower() == "true")
-        instant_ok = await guard_new_job(db, current_user, len(combined_text), is_deferred)
-        effective_deferred, is_immediate, is_offpeak, msg = plan_queue(is_deferred or not instant_ok, len(combined_text))
+        depth, source_kind = job_options(str(form.get("depth", "")), str(form.get("source_kind", "")), granularity_mode)
+        payer = await ai_payer(db, current_user, target_sub, target["text_hash"], target["replace_source_id"],
+                               depth, source_kind, assoc_preference)
+        instant_ok = await guard_new_job(db, current_user, len(combined_text), is_deferred, payer=payer)
+        effective_deferred, is_immediate, is_offpeak, msg = plan_queue(is_deferred or not instant_ok, len(combined_text), payer)
 
         theme_name = f"Пакетный импорт ({len(upload_list)} док.): {', '.join(file_titles[:2])}"
         if len(file_titles) > 2:
@@ -480,8 +523,8 @@ async def import_file_at_code_level(
             source_name=", ".join(file_titles[:3])[:200] + (f" и ещё {len(file_titles) - 3}" if len(file_titles) > 3 else ""),
             text_hash=target["text_hash"],
             replace_source_id=target["replace_source_id"],
-            depth=job_options(str(form.get("depth", "")), str(form.get("source_kind", "")), granularity_mode)[0],
-            source_kind=job_options(str(form.get("depth", "")), str(form.get("source_kind", "")), granularity_mode)[1],
+            depth=depth,
+            source_kind=source_kind,
             assoc_preference=assoc_preference,
             status="pending"
         )
@@ -496,6 +539,7 @@ async def import_file_at_code_level(
             "theme": theme_name,
             "is_immediate": is_immediate,
             "is_offpeak": is_offpeak,
+            "ai_payer": payer,
             "message": msg
         }
 

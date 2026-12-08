@@ -3,12 +3,16 @@ DeepSeek-клиент: вызов модели (JSON Mode + Context Caching), у
 """
 import asyncio
 import time
+from typing import TYPE_CHECKING
 from datetime import datetime, timezone
 
 import httpx
 
 from app.core.config import settings
 from .json_repair import extract_json_payload_with_telemetry, extract_json_payload
+
+if TYPE_CHECKING:
+    from .routing import Provider
 
 
 class LLMCallError(RuntimeError):
@@ -50,22 +54,16 @@ def format_offpeak_start_msk(now_utc: datetime | None = None) -> str:
     return f"{(start.hour + 3) % 24:02d}:{start.minute:02d} по МСК"
 
 
-# deepseek-v4-pro дороже flash: вход 4.4×, выход 3.3× (тарифы из docs DeepSeek, пиковые: 1.32 / 0.044 / 3.96 $ за 1 млн)
-_PRO_MULT = {"hit": 7.33, "miss": 4.4, "out": 3.3}
-
-
 def estimate_call_cost_usd(cache_hit_tokens: int, cache_miss_tokens: int, output_tokens: int,
                            offpeak: bool | None = None, model: str | None = None) -> float:
-    """Стоимость одного вызова по ценам deepseek-flash из настроек (пиковым; вне пика — скидка 50%)."""
+    """Стоимость одного вызова по таблице цен моделей (routing.model_prices: deepseek-flash из настроек, pro, AI_MODEL_PRICES);
+    цены пиковые, вне пика у DeepSeek скидка 50%."""
+    from .routing import model_prices
     if offpeak is None:
         offpeak = is_deepseek_offpeak_now()
-    factor = 0.5 if offpeak else 1.0
-    m = _PRO_MULT if model == MODEL_FALLBACK else {"hit": 1, "miss": 1, "out": 1}
-    cost = (
-        cache_hit_tokens * settings.DEEPSEEK_PRICE_CACHE_HIT * m["hit"]
-        + cache_miss_tokens * settings.DEEPSEEK_PRICE_CACHE_MISS * m["miss"]
-        + output_tokens * settings.DEEPSEEK_PRICE_OUTPUT * m["out"]
-    ) / 1_000_000
+    hit_p, miss_p, out_p, discounted = model_prices(model)
+    factor = 0.5 if (offpeak and discounted) else 1.0
+    cost = (cache_hit_tokens * hit_p + cache_miss_tokens * miss_p + output_tokens * out_p) / 1_000_000
     return round(cost * factor, 6)
 
 
@@ -85,9 +83,12 @@ async def record_ai_telemetry(
     status: str = "success",
     error_message: str | None = None,
     cache_hit_tokens: int = 0,
-    cost_usd: float = 0.0
+    cost_usd: float = 0.0,
+    stage: str | None = None,
+    paid_by: str | None = None,
 ):
-    """Асинхронная безопасная запись в таблицу ai_telemetry_logs."""
+    """Асинхронная безопасная запись в таблицу ai_telemetry_logs. stage — этап нарезки (map, cards, facts…),
+    paid_by="user" — вызов шёл на ключе пользователя: в расход владельца и квоты не входит."""
     try:
         from app.database.session import AsyncSessionLocal
         from app.database.models import AiTelemetryLog
@@ -108,7 +109,9 @@ async def record_ai_telemetry(
                 status=status,
                 error_message=error_message,
                 cache_hit_tokens=cache_hit_tokens,
-                cost_usd=cost_usd
+                cost_usd=cost_usd,
+                stage=(stage or None) and str(stage)[:24],
+                paid_by=paid_by,
             )
             db.add(log)
             await db.commit()
@@ -160,22 +163,26 @@ async def call_deepseek(
     temperature: float = 0.1,
     model: str | None = None,
     thinking: bool = False,
+    provider: "Provider | None" = None,
 ) -> tuple[dict, dict]:
-    """Вызывает DeepSeek (JSON Mode + Context Caching). Возвращает (распарсенный JSON, метрики с токенами и стоимостью).
-    Оплаченный, но непригодный ответ поднимает LLMCallError с метриками, чтобы расход не терялся."""
-    api_key = (settings.DEEPSEEK_API_KEY or "").strip().strip('"\'')
-    if not api_key:
+    """Вызывает модель (JSON Mode + Context Caching). Возвращает (распарсенный JSON, метрики с токенами и стоимостью).
+    Оплаченный, но непригодный ответ поднимает LLMCallError с метриками, чтобы расход не терялся.
+    provider — куда слать (routing.Provider): по умолчанию свой ключ пользователя на время его задачи, иначе DeepSeek владельца.
+    Поставщик, совместимый с OpenAI (Ollama, LM Studio, vLLM), получает тот же запрос без параметра «обдумывания» DeepSeek."""
+    from .routing import current_provider, redact
+    prov = provider or current_provider()
+    api_key = (prov.api_key or "").strip().strip('"\'')
+    if not api_key and prov.is_deepseek:
         raise ValueError("DEEPSEEK_API_KEY не установлен в .env")
 
-    base_url = settings.DEEPSEEK_BASE_URL.rstrip('/')
+    base_url = prov.base_url.rstrip('/')
     url = f"{base_url}/chat/completions"
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json"
-    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
-    target_model = model or settings.DEEPSEEK_MODEL or MODEL_MAIN
+    target_model = model or prov.model or MODEL_MAIN
 
     payload = {
         "model": target_model,
@@ -183,15 +190,19 @@ async def call_deepseek(
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt}
         ],
-        "response_format": {"type": "json_object"},
         "temperature": temperature,
         "max_tokens": max_tokens or 32768,
+    }
+    if prov.json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    if prov.is_deepseek:
         # Без «обдумывания» ответ короче и дешевле; для основ и тем включаем его точечно (thinking=True).
         # В режиме обдумывания температура игнорируется, а токены рассуждений входят в max_tokens и тарифицируются как вывод.
-        "thinking": {"type": "enabled" if thinking else "disabled"},
-    }
+        payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
+    # Второй поставщик владельца — только для вызовов владельца: задача на ключе пользователя не должна тратить деньги владельца
+    second_ok = not prov.byok and _second_provider_ready()
 
-    print(f"[AI Gateway / DeepSeek] Вызов модели: {target_model} (Prompt Caching enabled)...")
+    print(f"[AI Gateway / {prov.kind}] Вызов модели: {target_model}{' (ключ пользователя)' if prov.byok else ''} (Prompt Caching enabled)...")
     resolved_model = target_model
     async with httpx.AsyncClient(timeout=timeout) as client:
         # Жёсткий предел: timeout httpx — пауза между байтами, а перегруженный DeepSeek держит соединение
@@ -200,16 +211,16 @@ async def call_deepseek(
         try:
             response = await asyncio.wait_for(client.post(url, headers=headers, json=payload), timeout)
         except (asyncio.TimeoutError, httpx.HTTPError):
-            if not _second_provider_ready():
+            if not second_ok:
                 raise
             response, used_second = await _post_second_provider(client, payload, timeout), True
-        if response.status_code >= 500 and not used_second and _second_provider_ready():
+        if response.status_code >= 500 and not used_second and second_ok:
             response, used_second = await _post_second_provider(client, payload, timeout), True
         if used_second:
             resolved_model = settings.FALLBACK_AI_MODEL
 
-        # Автоматический fallback: запрошенная модель недоступна/не найдена — пробуем страховочную deepseek-v4-pro
-        if response.status_code in (400, 404) and target_model != MODEL_FALLBACK and not used_second:
+        # Автоматический fallback: запрошенная модель недоступна/не найдена — пробуем страховочную deepseek-v4-pro (только у DeepSeek)
+        if response.status_code in (400, 404) and prov.is_deepseek and target_model != MODEL_FALLBACK and not used_second:
             print(f"[AI Gateway / DeepSeek WARNING] Модель '{target_model}' вернула код {response.status_code}. Пробуем '{MODEL_FALLBACK}'...")
             payload["model"] = MODEL_FALLBACK
             resolved_model = MODEL_FALLBACK
@@ -224,8 +235,13 @@ async def call_deepseek(
             if not choices:
                 raise ValueError("Ответ от DeepSeek API не содержит choices.")
 
-            cache_hit_tokens = usage.get("prompt_cache_hit_tokens", 0)
-            cache_miss_tokens = usage.get("prompt_cache_miss_tokens", 0)
+            # DeepSeek: prompt_cache_hit/miss_tokens; OpenAI-совместимые: prompt_tokens_details.cached_tokens
+            cache_hit_tokens = usage.get("prompt_cache_hit_tokens")
+            if cache_hit_tokens is None:
+                cache_hit_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+            cache_miss_tokens = usage.get("prompt_cache_miss_tokens")
+            if cache_miss_tokens is None:
+                cache_miss_tokens = max(0, (usage.get("prompt_tokens") or 0) - cache_hit_tokens)
             prompt_tokens = usage.get("prompt_tokens", cache_hit_tokens + cache_miss_tokens)
             output_tokens = usage.get("completion_tokens", 0)
             cache_hit = cache_hit_tokens > 0
@@ -240,6 +256,8 @@ async def call_deepseek(
                 "finish_reason": finish_reason,
                 "model_requested": target_model,
                 "model_resolved": resolved_model,
+                "provider": "second" if used_second else prov.kind,
+                "paid_by": "user" if prov.byok else "owner",
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": output_tokens,
                 "cache_hit": cache_hit,
@@ -264,10 +282,12 @@ async def call_deepseek(
             meta["repair_successful"] = repair_successful
             return raw_payload, meta
         else:
-            print(f"[AI Gateway / DeepSeek ERROR] Код {response.status_code}: {response.text}")
+            # Ответ поставщика печатается и уходит в ошибку задачи без ключа: API повторяют его часть в ответе 401
+            body = redact(response.text, api_key, settings.FALLBACK_AI_API_KEY)[:2000]
+            print(f"[AI Gateway / {prov.kind} ERROR] Код {response.status_code}: {body}")
             if response.status_code == 429 or response.status_code >= 500:
-                raise LLMTransientError(f"DeepSeek API error ({response.status_code}): {response.text}")
-            raise RuntimeError(f"DeepSeek API error ({response.status_code}): {response.text}")
+                raise LLMTransientError(f"DeepSeek API error ({response.status_code}): {body}")
+            raise RuntimeError(f"DeepSeek API error ({response.status_code}): {body}")
 
 
 

@@ -438,8 +438,68 @@ async function refreshPlanUsage() {
     } catch (_) { /* строка не критична */ }
 }
 
+// --- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, без очереди до часов скидки. Ключ сервер возвращает только маской ---
+async function loadAiKeyStatus() {
+    const box = document.getElementById('ai-key-card');
+    if (!box) return;
+    try {
+        const res = await apiFetch('/api/config/ai-key');
+        if (!res.ok) return;
+        renderAiKeyStatus(await res.json());
+    } catch (_) { /* блок не критичен */ }
+}
+
+function renderAiKeyStatus(st) {
+    const box = document.getElementById('ai-key-card');
+    if (!box) return;
+    box.classList.toggle('hidden', !st.enabled);
+    const status = document.getElementById('ai-key-status');
+    const del = document.getElementById('btn-ai-key-delete');
+    if (status) {
+        status.textContent = st.has_key
+            ? `Ключ сохранён: ${st.masked}${st.model ? ' · ' + st.model : ''}. Материалы режутся сразу и за ваш счёт.`
+            : (st.needs_reentry ? 'Ключ нужно ввести заново.' : 'Ключ не задан: материалы режутся за счёт сервиса в часы скидки.');
+    }
+    if (del) del.classList.toggle('hidden', !st.has_key);
+}
+
+window.saveAiKey = async function() {
+    const keyEl = document.getElementById('ai-key-input');
+    const urlEl = document.getElementById('ai-key-base-url');
+    const modelEl = document.getElementById('ai-key-model');
+    const btn = document.getElementById('btn-ai-key-save');
+    const apiKey = keyEl ? keyEl.value.trim() : '';
+    if (!apiKey) { alert('Вставьте ключ API.'); return; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Проверяю ключ…'; }
+    try {
+        const res = await apiFetch('/api/config/ai-key', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ api_key: apiKey, base_url: urlEl ? urlEl.value.trim() : '', model: modelEl ? modelEl.value.trim() : '' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert('Ключ не сохранён: ' + apiErrorText(data, 'ошибка проверки')); return; }
+        if (keyEl) keyEl.value = '';
+        renderAiKeyStatus(data);
+        if (typeof loadConfigTab === 'function') loadConfigTab();
+    } catch (_) {
+        alert('Сбой сети при проверке ключа.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Проверить и сохранить'; }
+    }
+};
+
+window.deleteAiKey = async function() {
+    if (!confirm('Удалить свой ключ ИИ? Материалы снова будут нарезаться за счёт сервиса в часы скидки.')) return;
+    try {
+        const res = await apiFetch('/api/config/ai-key', { method: 'DELETE' });
+        if (res.ok) renderAiKeyStatus(await res.json());
+        if (typeof loadConfigTab === 'function') loadConfigTab();
+    } catch (_) { alert('Сбой сети.'); }
+};
+
 async function loadConfigTab() {
     refreshPlanUsage();
+    loadAiKeyStatus();
     restoreImportNightMode();
     try {
         const subjLabel = document.getElementById('config-subject-label');
@@ -561,6 +621,14 @@ window.onStagingSubjectChange = function(event) {
     const titleEl = document.getElementById('staging-topic-title');
     if (titleEl) titleEl.textContent = `${subjectLabel(stagingSubject)} · ${stagingTheme}`;
 };
+
+// Предмет не выбран и не назван — называем его по файлу или первой строке текста (на один ввод меньше до первой карточки).
+// Так же поступает сервер (imports.default_subject), если предмет не пришёл
+function subjectFromMaterial(name) {
+    const base = String(name || '').trim().replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[_\-.=]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return (base.slice(0, 40).trim() || 'новый предмет').toLowerCase();
+}
+window.subjectFromMaterial = subjectFromMaterial;
 
 function getSelectedImportSubject() {
     const subSel = document.getElementById('import-target-subject');
@@ -1039,10 +1107,11 @@ window.checkDeepLinkOrHash = async function() {
     let jobId = null;
     const hash = window.location.hash || '';
 
-    // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу открываем граф предмета
+    // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
+    // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);
-    if (pathMatch && window.openKnowledgeGraphModal) {
-        window.openKnowledgeGraphModal(decodeURIComponent(pathMatch[1]));
+    if (pathMatch) {
+        await window.openReadySubject(decodeURIComponent(pathMatch[1]));
         return;
     }
 
@@ -1197,11 +1266,8 @@ async function importTextKnowledge(isDeferred = false) {
     const text = textarea ? textarea.value.trim() : "";
     if (!text) { alert("Поле ввода пусто. Вставьте текст лекции или конспекта!"); return; }
     
-    const targetSubject = getSelectedImportSubject();
-    if (!targetSubject) {
-        alert("Выберите предмет из списка или укажите новый перед созданием карточек!");
-        return;
-    }
+    const firstLine = (text.split('\n').find(l => l.trim() && !/^(===|---)/.test(l.trim())) || '').trim();
+    const targetSubject = getSelectedImportSubject() || subjectFromMaterial(firstLine);
 
     const pref = localStorage.getItem('assoc_preference') || 'acoustic';
     const customInstruction = document.getElementById('import-custom-instruction')?.value.trim() || '';
@@ -1308,6 +1374,22 @@ window.importPreset = async function(presetName) {
     }
 };
 
+// Нарезка готова (опрос очереди или ссылка из push): выбираем предмет и открываем «Учёбу» — стартовый экран
+// сразу предлагает первый шаг пути одной кнопкой, без поиска предмета в списке
+window.openReadySubject = async function(subject) {
+    if (!subject) return;
+    currentSubject = subject;
+    try { localStorage.setItem('selected_subject', subject); } catch (_) {}
+    if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+    const sel = document.getElementById('subject-selector');
+    if (sel && [...sel.options].some(o => o.value === subject)) sel.value = subject;
+    cardsQueue = []; currentIndex = 0;
+    if (typeof switchTab === 'function') switchTab('train');
+    if (typeof fetchActiveSession === 'function') fetchActiveSession();
+    if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
+    if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
+};
+
 window.handleQueuedJob = function(data, statusEl) {
     if (statusEl) statusEl.classList.add('hidden');
     checkNightQueueStatus();
@@ -1356,7 +1438,18 @@ window.handleQueuedJob = function(data, statusEl) {
                 return;
             }
 
-            if (thisJob.status === 'processing') {
+            if (thisJob.status === 'completed') {
+                clearInterval(pollInterval);
+                if (activeBar) activeBar.classList.add('hidden');
+                checkNightQueueStatus();
+                const readySubject = thisJob.subject || data.subject;
+                // Ждал на экране загрузки — сразу к первому шагу; ушёл учить другое — не выдёргиваем, только сообщаем
+                if (currentTab === 'config') await window.openReadySubject(readySubject);
+                else {
+                    if (typeof loadDynamicSubjects === 'function') loadDynamicSubjects();
+                    if (typeof showToast === 'function') showToast(`Готово: «${subjectLabel(readySubject)}» можно учить`);
+                }
+            } else if (thisJob.status === 'processing') {
                 if (activeStatus) {
                     activeStatus.textContent = data.is_offpeak 
                         ? `ИИ нарезает карточки (-50%): обработка блоков...`
@@ -1395,12 +1488,7 @@ window.handleFileUpload = async function(event) {
     const files = event.target.files;
     if (!files || files.length === 0) return;
 
-    const targetSubject = getSelectedImportSubject();
-    if (!targetSubject) {
-        alert("Выберите целевой предмет из списка или укажите новый перед загрузкой файла!");
-        event.target.value = '';
-        return;
-    }
+    const targetSubject = getSelectedImportSubject() || subjectFromMaterial(files[0].name);
 
     const statusEl = document.getElementById('file-import-status');
     if (statusEl) {
