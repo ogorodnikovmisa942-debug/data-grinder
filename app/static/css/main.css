@@ -2031,6 +2031,16 @@ ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
 .dark .card-analogy { border-color: #404040; }
 .card-analogy-label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #737373; margin-bottom: 2px; }
 .card-analogy-breaks { margin-top: 6px; color: #737373; }
+.card-analogy-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
+.card-analogy-tools button { padding: 2px 0; background: none; border: 0; font-size: 12px; font-weight: 600; color: #737373; cursor: pointer; }
+.card-analogy-tools button:hover { color: inherit; }
+.card-analogy-ask { font-size: 12px; color: #737373; }
+.card-analogy-input { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid #d4d4d4; background: transparent; color: inherit; font: inherit; resize: vertical; }
+.dark .card-analogy-input { border-color: #404040; }
+.card-marks--ro { gap: 4px; padding-top: 0; }
+.card-view-marks { display: flex; gap: 8px; margin-top: 10px; }
+.card-view-marks:empty { display: none; }
+.archive-row .mark-pill { flex-shrink: 0; }
 .card-own-tools { display: flex; justify-content: center; gap: 14px; padding-top: 2px; }
 .card-own-tools button { font-size: 12px; color: #737373; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; background: none; border: 0; }
 .card-own-tools button:hover { color: inherit; }

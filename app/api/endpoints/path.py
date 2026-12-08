@@ -242,8 +242,8 @@ async def submit_analogy(node_id: int, payload: AnalogyIn, current_user: str = D
                     await _record_path_calls(f"{analogy_svc.ANALOGY_PREFIX}{node.id}", current_user, calls)
     stored = {"text": text, "breaks": breaks or None, "checked": checked, "at": utc_now().isoformat(timespec="seconds")}
     ids = [c["id"] for c in cards]
-    if ids:
-        await db.execute(update(Card).where(Card.user_id == current_user, Card.id.in_(ids)).values(user_analogy=stored))
+    # Все карточки темы, включая отложенные («не нужна»): иначе на них осталась бы прежняя аналогия и вернулась после «вернуть»
+    await db.execute(update(Card).where(Card.user_id == current_user, Card.node_id == node.id).values(user_analogy=stored))
     db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="analogy",
                          variant=lesson_flow.assign_variant(current_user, node.id), screen=payload.screen,
                          words=len(text.split()), payload={"checked": checked, "cards": len(ids)}))
