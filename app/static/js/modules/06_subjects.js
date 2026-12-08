@@ -266,7 +266,7 @@ window.closeSubjectRenameModal = function() {
 
 window.submitSubjectRename = async function() {
     const oldSub = (document.getElementById('rename-old-subject')?.value || '').trim().toLowerCase();
-    const newSub = (document.getElementById('rename-new-input')?.value || '').trim().toLowerCase();
+    const newSub = window.normalizeSubjectName(document.getElementById('rename-new-input')?.value);
     
     if (!oldSub || !newSub) {
         alert("Название предмета не может быть пустым.");

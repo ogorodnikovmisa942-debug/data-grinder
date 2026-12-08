@@ -102,9 +102,9 @@ async def import_questions(
     items = parse_questions(payload.text)
     if not items:
         raise HTTPException(status_code=400, detail="Не нашёл ни одного вопроса. Разделяйте вопросы пустой строкой.")
-    subject = resolve_subject_alias(payload.subject.strip().lower())
-    if not subject:
+    if not payload.subject.strip():
         raise HTTPException(status_code=400, detail="Выберите предмет.")
+    subject = resolve_subject_alias(payload.subject)
 
     phrase = Phrase(text=payload.title.strip() or "Вопросы", subject=subject, user_id=current_user)
     db.add(phrase)

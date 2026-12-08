@@ -176,6 +176,13 @@ window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
 // confirm() остаётся системным: там нужен ответ пользователя.
 // ============================================================================
+// Название предмета в канонической форме, как на сервере (graph_service.canonical_subject_text): «/» и «\\» → «-», «?» и «#» убираются,
+// пробелы схлопываются. Источник истины — сервер; это лишь чтобы адрес запроса не ломался.
+window.normalizeSubjectName = function(value) {
+    return String(value == null ? '' : value).normalize('NFC')
+        .replace(/\s*[\/\\]\s*/g, '-').replace(/[?#]/g, '')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+};
 window.nativeAlert = window.alert.bind(window);
 window.showToast = function(message, kind = 'info') {
     try {
@@ -797,11 +804,12 @@ window.detectCardDomain = function(card) {
     const hasPinyinCue = /(пиньин|pinyin|тон|tone|hsk)/i.test(sec);
     const isLanguage = hasHanzi || hasKana || hasHangul || langSubMatch || hasPinyinCue;
 
-    const isLaw = !isLanguage && (
+    const isQuestionDeckCard = /^(?:вопрос|билет)\s+\d+$/i.test(sec.trim());   // карточки колоды вопросов: свои подписи, без «НОРМА»
+    const isLaw = !isLanguage && !isQuestionDeckCard && (
         /(law|право|гк\b|ук\b|апк\b|гпк\b|упк\b|коап|конст|суд|юрис|арбитраж|кодекс)/i.test(sub)
         || /(?:^|[\s(])(ст\.|ч\.\s*\d+|п\.\s*\d+|гк\s*рф|ук\s*рф|апк\s*рф|гпк\s*рф|фз\s*№|конституц|правовая\s+норма|законодатель)/i.test(q + ' ' + sec + ' ' + trans)
     );
-    const isStem = !isLanguage && !isLaw && (
+    const isStem = !isLanguage && !isLaw && !isQuestionDeckCard && (
         /(phys|math|chem|bio|info|code|alg|calc|geom|mech|физ|хим|мат|инф|програм|алг|геом|механ)/i.test(sub)
         || /[=≈≤≥∑∫÷±→↔]/.test(sec)
         || /(формула|единица|СИ:|Дж|Вт|кг\/м|м\/с|моль|Ом)/i.test(sec + ' ' + trans)

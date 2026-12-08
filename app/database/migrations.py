@@ -1,10 +1,14 @@
+import logging
 import os
 import shutil
 import sqlite3
 from datetime import datetime
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.database.session import AsyncSessionLocal
+from app.services.graph_service import canonical_subject_text, DEFAULT_SUBJECT
+
+logger = logging.getLogger(__name__)
 
 
 def backup_sqlite_database(db_file: str = "data_grinder.db") -> None:
@@ -213,3 +217,41 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
                 await db.execute(text(f"ALTER TABLE user_settings ADD COLUMN {col} {ddl}"))
 
         await db.commit()
+    async with AsyncSessionLocal() as db:
+        await normalize_stored_subjects(db)
+
+
+def _subject_tables():
+    """Таблицы, где у пользователя есть название предмета (определяются по моделям, а не списком)."""
+    from app.database.models import Base
+    return [t for t in Base.metadata.sorted_tables if "subject" in t.c and "user_id" in t.c]
+
+
+async def normalize_stored_subjects(db: AsyncSession) -> dict:
+    """Переименовывает сохранённые названия предметов в каноническую форму (graph_service.canonical_subject_text).
+    Идемпотентно. Объединений нет: если каноническое имя уже занято у этого пользователя (в любой таблице), предмет
+    остаётся как есть, и это пишется в лог. Возвращает {"renamed": [...], "skipped": [...]}."""
+    tables = _subject_tables()
+    per_user: dict[str, set[str]] = {}
+    for t in tables:
+        for user_id, subject in (await db.execute(select(t.c.user_id, t.c.subject).distinct())).all():
+            if subject is not None and user_id is not None:
+                per_user.setdefault(user_id, set()).add(subject)
+    renamed, skipped = [], []
+    for user_id, used in per_user.items():
+        for old in sorted(used):
+            new = canonical_subject_text(old) or DEFAULT_SUBJECT
+            if new == old:
+                continue
+            if new in used:
+                logger.warning("[SUBJECT-MIGRATION] пропуск: у пользователя %s предмет %r совпал бы с существующим %r", user_id, old, new)
+                skipped.append((user_id, old, new))
+                continue
+            for t in tables:
+                await db.execute(update(t).where(t.c.user_id == user_id, t.c.subject == old).values(subject=new))
+            used.discard(old)
+            used.add(new)
+            renamed.append((user_id, old, new))
+    if renamed:
+        await db.commit()
+    return {"renamed": renamed, "skipped": skipped}

@@ -209,7 +209,7 @@ async function requestMoveCard(cardId) {
     const targetSubject = prompt(promptMessage);
     
     if (!targetSubject) return; 
-    const cleanTarget = targetSubject.trim().toLowerCase();
+    const cleanTarget = window.normalizeSubjectName(targetSubject);
 
     if (!options.includes(cleanTarget)) {
         alert("Указан неверный или несуществующий код предмета.");
@@ -617,7 +617,7 @@ window.onImportSubjectChange = function(event) {
 };
 
 window.onStagingSubjectChange = function(event) {
-    stagingSubject = event.target.value.trim().toLowerCase();
+    stagingSubject = window.normalizeSubjectName(event.target.value);
     const titleEl = document.getElementById('staging-topic-title');
     if (titleEl) titleEl.textContent = `${subjectLabel(stagingSubject)} · ${stagingTheme}`;
 };
@@ -638,7 +638,7 @@ function getSelectedImportSubject() {
         const newSubInp = document.getElementById('import-new-subject-input');
         targetSubject = newSubInp ? newSubInp.value.trim() : '';
     }
-    return (targetSubject || '').trim().toLowerCase();
+    return window.normalizeSubjectName(targetSubject);
 }
 
 async function loadDynamicSubjects() {
@@ -1553,6 +1553,9 @@ window.handleFileUpload = async function(event) {
         }
 
         const data = await response.json();
+        if (response.ok && Array.isArray(data.warnings) && data.warnings.length) {
+            data.warnings.forEach(w => window.showToast(w, 'error'));   // часть файлов не прочитана: остальные загружены
+        }
         if (response.ok && data.status === 'queued') {
             keepActiveBar = window.handleQueuedJob ? window.handleQueuedJob(data, statusEl) : false;
         } else if (response.ok && data.status === 'staging') {

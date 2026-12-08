@@ -184,7 +184,7 @@ function showExamError(message) {
 // Предмет из поля ввода (или текущий); пусто — не выбран
 function examSubjectValue() {
     const el = document.getElementById('exam-subject-name');
-    const v = el ? el.value.trim().toLowerCase() : '';
+    const v = el ? window.normalizeSubjectName(el.value) : '';
     return v || examUi.subject || '';
 }
 

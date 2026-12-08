@@ -197,7 +197,7 @@ def deck_to_path_result(deck: dict) -> dict:
     packs = {t["key"]: {"lesson": topic_lesson(t), "cards": [_card_fields(c) for c in t.get("cards") or []],
                         "pretest": topic_pretest(t)} for t in topics}
     return {
-        "map": {"title": deck.get("title") or deck["subject"], "domain": "law", "source_type": "notes",
+        "map": {"title": deck.get("title") or deck["subject"], "domain": "generic", "source_type": "notes",
                 "nodes": nodes, "edges": edges},
         "packs": packs, "intro": intro_lesson(deck), "facts": {}, "source_type": "notes",
     }
