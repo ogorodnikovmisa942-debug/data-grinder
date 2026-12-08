@@ -1,0 +1,228 @@
+"""
+Готовые колоды: загрузка написанной вручную колоды (JSON в data/decks/) в курс пользователя БЕЗ обращений к ИИ.
+
+Колода превращается в тот же результат, что выдаёт конвейер нарезки (карта тем, уроки, карточки), и сохраняется
+штатным save_learning_path: темы «Пути знаний», уроки (экраны + претест), карточки с дистракторами и тезисами,
+вводный урок курса (поэтому платная догенерация вводного урока не запускается). Затем создаётся готовый план
+экзамена: билет на каждую тему, тезисы эталона — из колоды. Ни одного платного вызова.
+
+Формат колоды (format = "data-grinder-deck"):
+  subject, title, deck_id, version, exam {title, default_days}, intro [экраны], links [{from, to, relation, label}],
+  topics [{n, key, title, section, summary, outline [{text, variants}], pretest [{id, q, correct, wrong[3], why, change}],
+           cards [{id, text, translation, secondary_text, answer_type, distractors[3], key_points?, example?, flags, change?}]}]
+"""
+import hashlib
+import json
+import random
+import re
+from datetime import date, timedelta
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.core.timeutil import get_user_timezone, local_now
+from app.database.models import KnowledgeNode
+from app.services.exam_prep import create_ready_plan
+from app.services.knowledge_path import find_duplicate_source, normalize_subject, save_learning_path
+
+DECK_FORMAT = "data-grinder-deck"
+DECKS_DIR = Path(__file__).resolve().parents[2] / "data" / "decks"
+DECK_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+MAX_TICKET_POINTS = 12          # столько тезисов учитывает проверка ответа (open_answer.MAX_POINTS)
+MAX_LESSON_SCREENS = 12
+
+
+class DeckError(ValueError):
+    """Колода не найдена или собрана неверно."""
+
+
+class DeckAlreadyImported(DeckError):
+    """Колода уже загружена этому пользователю (повторная загрузка заменила бы прогресс — только по явному запросу)."""
+
+    def __init__(self, source_id: int):
+        super().__init__("Эта колода уже загружена. Чтобы загрузить заново (прогресс по ней обнулится), выберите замену.")
+        self.source_id = source_id
+
+
+# ---------------------------------------------------------------------------
+# Чтение и проверка
+# ---------------------------------------------------------------------------
+
+def deck_path(deck_id: str) -> Path:
+    if not DECK_ID_RE.match(deck_id or ""):
+        raise DeckError("Недопустимое имя колоды.")
+    path = DECKS_DIR / f"{deck_id}.json"
+    if not path.is_file():
+        raise DeckError("Колода не найдена.")
+    return path
+
+
+def load_deck(source: str | Path) -> dict:
+    """Колода по имени (sudoustroystvo_2026) или по пути к файлу."""
+    path = Path(source)
+    if not (path.suffix == ".json" and path.is_file()):
+        path = deck_path(str(source))
+    try:
+        deck = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise DeckError(f"Не удалось прочитать колоду: {e}") from e
+    check_deck(deck)
+    return deck
+
+
+def check_deck(deck: dict) -> None:
+    """Минимальная структурная проверка: всё, без чего импорт сломается или создаст мусор."""
+    if not isinstance(deck, dict) or deck.get("format") != DECK_FORMAT:
+        raise DeckError("Это не файл готовой колоды.")
+    if not str(deck.get("subject") or "").strip() or not str(deck.get("deck_id") or "").strip():
+        raise DeckError("В колоде нет предмета или идентификатора.")
+    topics = deck.get("topics")
+    if not isinstance(topics, list) or not topics:
+        raise DeckError("В колоде нет тем.")
+    keys, titles = set(), set()
+    for t in topics:
+        key, title = str(t.get("key") or ""), str(t.get("title") or "").strip()
+        if not key or key in keys or not title or title in titles:
+            raise DeckError(f"Тема без ключа или с повтором: {key or title!r}.")
+        keys.add(key)
+        titles.add(title)
+        for c in t.get("cards") or []:
+            if not str(c.get("text") or "").strip() or not str(c.get("translation") or "").strip():
+                raise DeckError(f"Пустая карточка в теме {key}.")
+
+
+def list_decks() -> list[dict]:
+    """Готовые колоды из data/decks/ (для выбора в интерфейсе)."""
+    out = []
+    for path in sorted(DECKS_DIR.glob("*.json")):
+        try:
+            deck = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(deck, dict) or deck.get("format") != DECK_FORMAT:
+            continue
+        topics = deck.get("topics") or []
+        out.append({
+            "id": path.stem, "title": deck.get("title"), "subject": deck.get("subject"), "version": deck.get("version"),
+            "topics": len(topics), "cards": sum(len(t.get("cards") or []) for t in topics),
+            "tickets": len(topics), "exam_days": (deck.get("exam") or {}).get("default_days"),
+        })
+    return out
+
+
+def deck_fingerprint(deck: dict) -> str:
+    """Отпечаток колоды для Source.text_hash: одна колода = один материал, какой бы ни была версия."""
+    return hashlib.sha256(f"deck:{deck['deck_id']}".encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Колода → результат «конвейера» для save_learning_path
+# ---------------------------------------------------------------------------
+
+def pretest_check(p: dict) -> dict:
+    """Претест колоды → вопрос проверки урока. Порядок вариантов перемешан детерминированно (верный не всегда первый)."""
+    options = [p["correct"], *p["wrong"]]
+    random.Random(p.get("id") or p["q"]).shuffle(options)
+    return {"q": p["q"], "options": options, "answer": options.index(p["correct"]), "why": p.get("why") or ""}
+
+
+def topic_lesson(t: dict) -> dict:
+    """Урок темы без ИИ: экран «о чём билет» и по экрану на тезис эталонного ответа; претест — вопросом урока
+    (приложение задаёт первый вопрос до урока как «угадай» и повторяет в конце)."""
+    screens = [{"say": f"Билет {t['n']}. {t['title']}. {t.get('summary') or ''}".strip(), "emo": "talk", "focus": []}]
+    screens += [{"say": o["text"], "emo": "talk", "focus": []} for o in t.get("outline") or []]
+    screens = screens[:MAX_LESSON_SCREENS]
+    if len(screens) > 1:
+        screens[-1]["emo"] = "happy"
+    return {"screens": screens, "check": [pretest_check(p) for p in (t.get("pretest") or [])[:2]]}
+
+
+def intro_lesson(deck: dict) -> dict | None:
+    screens = [{"say": s, "emo": "talk", "focus": []} for s in deck.get("intro") or [] if str(s).strip()]
+    return {"screens": screens, "check": []} if len(screens) >= 3 else None
+
+
+def ticket_points(t: dict) -> list[dict]:
+    return [{"text": o["text"], "variants": list(o.get("variants") or [])[:8], "weight": float(o.get("weight") or 1.0)}
+            for o in (t.get("outline") or [])[:MAX_TICKET_POINTS]]
+
+
+def _card_fields(c: dict) -> dict:
+    return {
+        "text": c["text"].strip(),
+        "translation": c["translation"].strip(),
+        "secondary_text": (c.get("secondary_text") or "").strip(),
+        "example": (c.get("example") or "").strip(),
+        "answer_type": c.get("answer_type"),
+        "distractors": list(c.get("distractors") or []) or None,
+        "key_points": c.get("key_points") or None,
+        "initial_difficulty_tier": c.get("difficulty") or "medium",
+        "layer": int(c.get("layer", 1)),
+        "mnemonic": None,
+    }
+
+
+def deck_to_path_result(deck: dict) -> dict:
+    """Карта тем: первый раздел (общие понятия) — ярус 0, остальные — ярус 1. Пререквизитов нет: все темы открыты сразу
+    (до экзамена неделя, идти можно по плану дней в любом порядке)."""
+    topics = deck["topics"]
+    first_section = topics[0].get("section")
+    key_by_n = {t["n"]: t["key"] for t in topics if "n" in t}
+    nodes = [{
+        "key": t["key"], "name": t["title"][:120], "tier": 0 if t.get("section") == first_section else 1,
+        "parent": None, "prereqs": [], "order": i, "summary": t.get("summary") or "",
+        "src": f"Билет {t['n']}" if "n" in t else "", "kind": "core",
+    } for i, t in enumerate(topics, 1)]
+    edges = [{"from": key_by_n[e["from"]], "to": key_by_n[e["to"]], "relation": e.get("relation") or "depends_on",
+              "label": (e.get("label") or "")[:60]}
+             for e in deck.get("links") or [] if e.get("from") in key_by_n and e.get("to") in key_by_n]
+    packs = {t["key"]: {"lesson": topic_lesson(t), "cards": [_card_fields(c) for c in t.get("cards") or []]} for t in topics}
+    return {
+        "map": {"title": deck.get("title") or deck["subject"], "domain": "law", "source_type": "notes",
+                "nodes": nodes, "edges": edges},
+        "packs": packs, "intro": intro_lesson(deck), "facts": {}, "source_type": "notes",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Импорт
+# ---------------------------------------------------------------------------
+
+async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = None, replace: bool = False,
+                      with_exam: bool = True) -> dict:
+    """Загружает колоду пользователю: темы, уроки, карточки и (with_exam) готовый план экзамена. Коммитит сам.
+    Повторная загрузка той же колоды — только с replace=True: прежняя загрузка (и прогресс по её карточкам) заменяется."""
+    check_deck(deck)
+    subject = normalize_subject(deck["subject"])
+    fingerprint = deck_fingerprint(deck)
+    existing = await find_duplicate_source(db, user_id, subject, fingerprint)
+    if existing and not replace:
+        raise DeckAlreadyImported(existing.id)
+
+    info = await save_learning_path(
+        db, user_id, subject, deck_to_path_result(deck), source_name=deck.get("title") or deck["subject"],
+        text_hash=fingerprint, chars=0, cost_usd=0.0, replace_source_id=existing.id if existing else None,
+    )
+    rows = (await db.execute(
+        select(KnowledgeNode.id, KnowledgeNode.name).where(KnowledgeNode.source_id == info["source_id"])
+    )).all()
+    node_by_name = {name: node_id for node_id, name in rows}
+
+    result = {
+        "status": "success", "subject": subject, "title": deck.get("title"), "source_id": info["source_id"],
+        "nodes": info["nodes"], "cards": info["cards"], "replaced": bool(existing), "plan_id": None, "tickets": 0,
+        "exam_date": None,
+    }
+    if with_exam:
+        if exam_date is None:
+            days = int((deck.get("exam") or {}).get("default_days") or 7)
+            exam_date = local_now(await get_user_timezone(db, user_id)).date() + timedelta(days=days)
+        tickets = [{
+            "n": t.get("n", i), "question": t["title"], "node_ids": [node_by_name[t["title"][:120]]],
+            "points": ticket_points(t),
+        } for i, t in enumerate(deck["topics"], 1) if t.get("outline")]
+        plan = await create_ready_plan(db, user_id, subject, (deck.get("exam") or {}).get("title") or "Билеты",
+                                       exam_date, tickets)
+        result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat())
+    await db.commit()
+    return result

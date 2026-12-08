@@ -117,8 +117,8 @@ async def _drop_unstarted_ticket_cards(db, user_id: str, plan_ids: list[int]) ->
     await db.execute(delete(Card).where(Card.user_id == user_id, Card.id.in_(card_ids), Card.state == 0))
 
 
-async def create_plan(db, user_id: str, subject: str, title: str, exam_date: date, items: list[dict]) -> ExamPlan:
-    """Новый план заменяет прежний активный план предмета."""
+async def _retire_active_plans(db, user_id: str, subject: str) -> None:
+    """Прежний активный план предмета выключается; его неначатые карточки билетов удаляются."""
     old = (await db.execute(
         select(ExamPlan.id).where(ExamPlan.user_id == user_id, ExamPlan.subject == subject, ExamPlan.active == True)  # noqa: E712
     )).scalars().all()
@@ -126,6 +126,30 @@ async def create_plan(db, user_id: str, subject: str, title: str, exam_date: dat
         await _drop_unstarted_ticket_cards(db, user_id, list(old))
         for p in (await db.execute(select(ExamPlan).where(ExamPlan.id.in_(old)))).scalars().all():
             p.active = False
+
+
+async def create_ready_plan(db, user_id: str, subject: str, title: str, exam_date: date, tickets: list[dict]) -> ExamPlan:
+    """План из готовой колоды: билеты уже привязаны к темам и имеют тезисы эталона, поэтому разбор ИИ не нужен и не оплачивается.
+    tickets: [{"n": номер билета, "question", "node_ids": [...], "points": [{"text", "variants", "weight"}]}].
+    Номер билета сохраняется как есть (в списке могут быть пропуски, например исключённые вопросы). Коммит — за вызывающим."""
+    await _retire_active_plans(db, user_id, subject)
+    plan = ExamPlan(user_id=user_id, subject=subject, title=(title or "Билеты").strip()[:120] or "Билеты",
+                    exam_date=exam_date, status="ready", active=True, cost_usd=0.0)
+    db.add(plan)
+    await db.flush()
+    phrase_id = await _plan_phrase_id(db, plan)
+    for it in tickets:
+        ticket = ExamTicket(plan_id=plan.id, user_id=user_id, order_idx=int(it["n"]), question=it["question"][:500],
+                            node_ids=list(it.get("node_ids") or []), status="ok")
+        db.add(ticket)
+        await db.flush()
+        await _upsert_ticket_card(db, plan, ticket, ticket_fields_from_points(it["points"]), phrase_id)
+    return plan
+
+
+async def create_plan(db, user_id: str, subject: str, title: str, exam_date: date, items: list[dict]) -> ExamPlan:
+    """Новый план заменяет прежний активный план предмета."""
+    await _retire_active_plans(db, user_id, subject)
     plan = ExamPlan(user_id=user_id, subject=subject, title=(title or "Билеты").strip()[:120] or "Билеты",
                     exam_date=exam_date, status="matching", active=True, cost_usd=0.0)
     db.add(plan)
