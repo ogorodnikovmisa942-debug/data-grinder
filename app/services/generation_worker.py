@@ -87,7 +87,13 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
             user_setting = (await db.execute(select(UserSetting).filter(UserSetting.user_id == job.user_id))).scalar_one_or_none()
             if user_setting and user_setting.assoc_preference in ("visual", "acoustic"):
                 effective_assoc = user_setting.assoc_preference
+        # Зачем человек учит предмет и что уже знает (анкета в два поля): примеры уроков берутся из его мира
+        from app.database.models import LearnerContext
+        ctx = (await db.execute(select(LearnerContext).where(
+            LearnerContext.user_id == job.user_id, LearnerContext.subject == normalize_subject(job.subject)))).scalar_one_or_none()
+        learner = {"goal": ctx.goal, "known": ctx.known} if ctx and not ctx.skipped and (ctx.goal or ctx.known) else None
         job_data = {
+            "learner": learner,
             "id": job.id,
             "user_id": job.user_id,
             "telegram_id": job.telegram_id,
@@ -126,6 +132,8 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
             build_kwargs = {"calls": calls, "course": course, "depth": job_data["depth"], "source_kind": job_data["source_kind"]}
             if job_data.get("assoc_preference"):
                 build_kwargs["assoc_preference"] = job_data["assoc_preference"]
+            if job_data.get("learner"):
+                build_kwargs["learner"] = job_data["learner"]
             result = await build_learning_path(job_data["raw_text"], job_data["subject"], **build_kwargs)
         finally:
             await _record_path_calls(job_id, job_data["user_id"], calls)

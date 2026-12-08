@@ -41,6 +41,7 @@ from . import coverage
 from . import card_quality
 from . import glossary
 from . import source_profile
+from . import lesson_style
 from .budget import Budget
 
 # ~1M токенов контекста deepseek-flash; оставляем запас под промпт, карту и ответ
@@ -350,21 +351,28 @@ def _clean_distractors(answer: str, raw_list) -> list[str] | None:
 def _normalize_lesson(raw, valid_keys: set[str], max_screens: int = 10) -> dict | None:
     if not isinstance(raw, dict):
         return None
+    from app.services.lesson_flow import normalize_ask
     screens = []
     for s in raw.get("screens") or []:
         if isinstance(s, (list, tuple)) and s:          # краткая форма ответа: ["реплика", "эмоция"]
             s = {"say": s[0], "emo": s[1] if len(s) > 1 else "talk"}
         if not isinstance(s, dict):
             continue
-        say = str(s.get("say") or "").strip()
+        # «Вода» (вступления, «давай разберёмся») вычищается программно, даже если модель нарушила запрет промпта
+        say = lesson_style.strip_filler(str(s.get("say") or "").strip())
         if not say:
             continue
         emo = str(s.get("emo") or "talk").strip().lower()
-        screens.append({
+        screen = {
             "say": say,
             "emo": emo if emo in VALID_EMOTIONS else "talk",
             "focus": [k for k in (_slug(f) for f in (s.get("focus") or [])) if k in valid_keys][:3],
-        })
+        }
+        ask = normalize_ask(s.get("ask"), seed=say) if s.get("ask") else None
+        if ask:
+            ask["q"] = lesson_style.strip_filler(ask["q"])
+            screen["ask"] = ask
+        screens.append(screen)
     screens = screens[:max_screens]
     if len(screens) < 3:
         return None
@@ -1277,7 +1285,8 @@ def _lesson_block(node: dict, cards: list[dict], path_map: dict, by_key: dict, v
 
 async def build_lessons(verifier: "card_quality.CardVerifier", path_map: dict, cards_by_node: dict[str, list[dict]],
                         calls_log: list, keys: list[str] | None = None, omitted: dict[str, list[str]] | None = None,
-                        attempts: int = 3, source_type: str | None = None, supplements: set[str] | None = None) -> dict[str, dict]:
+                        attempts: int = 3, source_type: str | None = None, supplements: set[str] | None = None,
+                        learner: dict | None = None) -> dict[str, dict]:
     """Уроки узлов: по LESSON_BATCH_NODES узлов в запросе, запросы идут одновременно. Узел без карточек урока не получает."""
     by_key = {n["key"]: n for n in path_map["nodes"]}
     order = [n["key"] for n in path_map["nodes"] if (keys is None or n["key"] in keys) and cards_by_node.get(n["key"])]
@@ -1288,7 +1297,7 @@ async def build_lessons(verifier: "card_quality.CardVerifier", path_map: dict, c
     def make_prompt(missing: list[str]) -> str:
         blocks = [_lesson_block(by_key[k], cards_by_node[k], path_map, by_key, verifier, (omitted or {}).get(k), k in (supplements or set()))
                   for k in missing]
-        return build_lessons_task("\n\n".join(blocks), source_type)
+        return build_lessons_task("\n\n".join(blocks), source_type, learner)
 
     def normalize(raw, missing):
         return normalize_lessons(raw, path_map, missing, fronts)
@@ -1317,7 +1326,7 @@ def lessons_needing_repair(cards_by_node: dict[str, list[dict]], lessons: dict[s
 
 async def repair_lessons(verifier: "card_quality.CardVerifier", path_map: dict, cards_by_node: dict[str, list[dict]],
                          lessons: dict[str, dict], calls_log: list, budget: Budget,
-                         source_type: str | None = None) -> dict:
+                         source_type: str | None = None, learner: dict | None = None) -> dict:
     """Один повторный запрос для уроков, в которых не хватает ответов карточек; берём новый урок, только если он лучше."""
     todo = lessons_needing_repair(cards_by_node, lessons)
     if not todo:
@@ -1328,7 +1337,7 @@ async def repair_lessons(verifier: "card_quality.CardVerifier", path_map: dict, 
         return {"nodes": 0, "skipped": len(todo)}
     keys = sorted(todo, key=lambda k: -len(todo[k]))[:n]
     new = await build_lessons(verifier, path_map, cards_by_node, calls_log, keys=keys,
-                              omitted={k: todo[k] for k in keys}, attempts=1, source_type=source_type)
+                              omitted={k: todo[k] for k in keys}, attempts=1, source_type=source_type, learner=learner)
     better = 0
     for key, lesson in new.items():
         before = len(todo[key])
@@ -1529,7 +1538,7 @@ async def build_align(path_map: dict, course: dict, calls_log: list) -> tuple[di
 
 async def build_learning_path(text: str, subject: str, calls: list | None = None, card_total: int | None = None,
                               course: dict | None = None, depth: str | None = None, source_kind: str | None = None,
-                              assoc_preference: str | None = None) -> dict:
+                              assoc_preference: str | None = None, learner: dict | None = None) -> dict:
     """Полный прогон: MAP → тип материала и цель → (ALIGN с имеющимся курсом) → CARDS → проверка по книге (AUDIT) → добор до цели (FILL)
     → LESSON из карточек. Возвращает карту, пакеты узлов {урок, карточки} и телеметрию.
     Цель по карточкам зависит от типа материала (source_profile): учебник ≈ одна на страницу, конспект ≈ по карточке на пункт.
@@ -1708,8 +1717,9 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
     # они получают короткий урок-дополнение (в базе это отдельная подтема «… : дополнение»)
     supplements = {k for k in merge if len(cards_by_node.get(k) or []) >= source_profile.SUPPLEMENT_MIN_CARDS}
     lesson_keys = [k for k in order if cards_by_node.get(k) and (k not in merge or k in supplements)]
-    lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements)
-    repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind)
+    lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements,
+                                  learner=learner)
+    repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind, learner=learner)
 
     packs = {k: {"lesson": lessons.get(k), "cards": cards_by_node[k]} for k in order if cards_by_node.get(k)}
     final_cards = [c for p in packs.values() for c in p["cards"]]

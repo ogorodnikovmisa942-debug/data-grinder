@@ -1217,12 +1217,13 @@ function renderCurrentCard() {
 }
 
 // Кот на карточке знакомства: реплика по фазе + реакция на прошлый ответ
+// Кот — реакция в 1–6 слов, не инструкция: что делать, говорят кнопки
 const TRAIN_CAT_LINES = {
-    preview: 'Новое понятие. Прочитай ответ и пример, потом проверим себя.',
-    askPath: 'Помнишь из урока? Сначала вспомни ответ сам, потом открой.',
-    ask: 'Попробуй вспомнить ответ, потом открой.',
-    retry: 'Второй заход. Теперь получится!',
-    revealed: 'Честно: вспомнил или нет? Ошибка тоже помогает запомнить.'
+    preview: 'Новое понятие.',
+    askPath: 'Было в уроке.',
+    ask: 'Сначала вспомнить.',
+    retry: 'Второй заход.',
+    revealed: 'Ну как, вспомнилось?'
 };
 let trainCatPending = null;
 
@@ -1244,6 +1245,125 @@ window.setCatWidget = setCatWidget;
 function setTrainCat(emotion, text, reaction) {
     setCatWidget('train-cat', 'train-cat-say', emotion, text, reaction);
 }
+
+// ---------------------------------------------------------------------------
+// Карточка из понимания: метка «ошибка / удивило на уроке», своя аналогия на обороте,
+// «переписать своими словами» и «не нужна» при первом знакомстве и первом повторении
+// ---------------------------------------------------------------------------
+const CARD_FLAG_TEXT = { erred: 'Ошибка на уроке', surprised: 'Удивило на уроке' };
+
+function cardFlagHTML(card) {
+    const text = card && CARD_FLAG_TEXT[card.lesson_flag];
+    return text ? `<span class="card-flag"><span class="material-symbols-outlined">bolt</span>${escapeHTML(text)}</span>` : '';
+}
+
+function cardAnalogyHTML(card) {
+    const a = card && card.user_analogy;
+    if (!a || !a.text) return '';
+    return `
+        <div class="card-analogy animate-fade-in">
+            <span class="card-analogy-label">Ваша аналогия</span>
+            <div>${escapeHTML(a.text)}</div>
+            ${a.breaks ? `<div class="card-analogy-breaks">Где ломается: ${escapeHTML(a.breaks)}</div>` : ''}
+        </div>`;
+}
+
+function cardOwnToolsHTML(card) {
+    if (!card || !card.id) return '';
+    return `
+        <div class="card-own-tools" data-no-swipe>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.startCardRewrite(${Number(card.id)})">Переписать своими словами</button>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.rejectCurrentCard(${Number(card.id)})">Не нужна</button>
+        </div>`;
+}
+
+// Первое знакомство и первое повторение: здесь карточку ещё не жалко переписать или убрать
+function cardIsFresh(card) {
+    return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
+}
+
+function renderCardUnderstanding(card) {
+    const el = document.getElementById('card-understanding');
+    if (!el) return;
+    const html = `${cardAnalogyHTML(card)}${cardIsFresh(card) ? cardOwnToolsHTML(card) : ''}`;
+    el.innerHTML = html;
+    el.classList.toggle('hidden', !html.trim());
+}
+
+window.startCardRewrite = function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    const introBody = document.getElementById('card-intro-body');
+    const introVisible = introBody && !document.getElementById('card-front-intro')?.classList.contains('hidden');
+    const target = introVisible ? introBody : document.getElementById('card-understanding');
+    if (!target) return;
+    target.classList.remove('hidden');
+    target.innerHTML = `
+        <form class="card-rewrite" data-no-swipe onclick="event.stopPropagation()" ontouchstart="event.stopPropagation()">
+            <label class="card-analogy-label" for="card-rewrite-front">Вопрос своими словами</label>
+            <textarea id="card-rewrite-front" rows="2" maxlength="500" data-no-swipe></textarea>
+            <label class="card-analogy-label" for="card-rewrite-back">Ответ своими словами</label>
+            <textarea id="card-rewrite-back" rows="3" maxlength="1000" data-no-swipe></textarea>
+            <div class="card-rewrite-actions">
+                <button type="button" data-no-swipe onclick="event.stopPropagation(); renderCurrentCard()">Отмена</button>
+                <button type="submit" data-no-swipe class="is-primary">Сохранить</button>
+            </div>
+        </form>`;
+    const front = document.getElementById('card-rewrite-front');
+    const back = document.getElementById('card-rewrite-back');
+    if (front) front.value = card.text || '';
+    if (back) back.value = card.translation || '';
+    const form = target.querySelector('form');
+    form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = (front.value || '').trim();
+        const translation = (back.value || '').trim();
+        if (text.length < 2 || !translation) return;
+        const btn = form.querySelector('.is-primary');
+        if (btn) { btn.disabled = true; btn.textContent = '…'; }
+        try {
+            const res = await apiFetch(`/api/cards/${cardId}/rewrite`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text, translation })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            cardsQueue.forEach(c => { if (c.id === cardId) { c.text = data.text; c.translation = data.translation; } });
+            trainCatPending = { emo: 'happy', text: 'Своими словами — крепче.', reaction: 'bounce' };
+            renderCurrentCard();
+        } catch (err) {
+            console.error('Карточка не переписалась:', err);
+            if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+            alert(String(err.message || 'Не получилось сохранить. Проверьте связь.'));
+        }
+    };
+    if (front) front.focus();
+};
+
+// «Не нужна»: карточка откладывается (не удаляется) и уходит из очереди этого подхода
+window.rejectCurrentCard = async function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    try {
+        const res = await apiFetch(`/api/cards/${cardId}/reject`, { method: 'POST' });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+    } catch (err) {
+        console.error('Карточка не отклонилась:', err);
+        alert(String(err.message || 'Не получилось. Проверьте связь.'));
+        return;
+    }
+    triggerHaptic('light');
+    for (let i = cardsQueue.length - 1; i >= currentIndex; i--) {
+        if (cardsQueue[i].id === cardId) cardsQueue.splice(i, 1);
+    }
+    trainCatPending = { emo: 'idle', text: 'Убрали.', reaction: null };
+    recalculateQueueCounters();
+    renderCurrentCard();
+};
 
 function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
     const domain = window.detectCardDomain(card);
@@ -1368,7 +1488,7 @@ function renderIntroductionCard(card) {
 
     let catEmo = 'idle', catText = '';
     if (phase === 0) {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: false });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: false }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <button onclick="event.stopPropagation(); advanceIntroduction()" class="intro-btn intro-btn-primary">
                 <span class="material-symbols-outlined">quiz</span><span>Проверить себя</span>
@@ -1376,7 +1496,7 @@ function renderIntroductionCard(card) {
         catEmo = 'talk'; catText = TRAIN_CAT_LINES.preview;
     } else if (!revealed) {
         // Место ответа — подсказка, а не вторая кнопка: «Показать ответ» внизу одна. Нажатие сюда тоже открывает ответ
-        if (bodyEl) bodyEl.innerHTML = `
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + `
             <div onclick="event.stopPropagation(); window.toggleIntroRecall()" class="intro-reveal animate-fade-in" aria-hidden="true">
                 <span class="material-symbols-outlined">visibility_off</span>
                 <span class="intro-reveal-hint">Ответ скрыт</span>
@@ -1388,7 +1508,7 @@ function renderIntroductionCard(card) {
         catEmo = 'think';
         catText = card._retry ? TRAIN_CAT_LINES.retry : (card.node_id ? TRAIN_CAT_LINES.askPath : TRAIN_CAT_LINES.ask);
     } else {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: true });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: true }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <div class="intro-grade">
                 <button onclick="event.stopPropagation(); window.failIntroduction()" class="intro-btn intro-btn-again">
@@ -1774,6 +1894,8 @@ function renderReviewCard(card) {
                 if (exampleSpeakBtn) exampleSpeakBtn.classList.add('hidden');
             }
         }
+
+        renderCardUnderstanding(card);
 
         if (cardMnemonicContainer && cardMnemonic) {
             if (card.mnemonic) {

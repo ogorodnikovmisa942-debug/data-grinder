@@ -735,3 +735,21 @@ async def get_ai_provider_status(
             "key_masked": mask_key(settings.DEEPSEEK_API_KEY)
         }
     }
+
+
+# --- 8. ЭКСПЕРИМЕНТ С ПОДАЧЕЙ ТЕКСТА УРОКА (typing | instant | compressed) ---
+
+@router.get("/lesson-experiment")
+async def get_lesson_experiment_summary(
+    days: int = Query(30, ge=1, le=365, description="За сколько последних дней"),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Сводка по вариантам: пользователи, открыто и пройдено уроков, доля прохождения, медиана мс на слово, доля «пролистанных»
+    экранов, пропуски, точность ответов; плюс счётчики правок и отказов от карточек."""
+    from datetime import timedelta
+    from app.database.models import LearningEvent
+    from app.services.lesson_flow import experiment_summary
+    since = utc_now() - timedelta(days=days)
+    rows = (await db.execute(select(LearningEvent).where(LearningEvent.created_at >= since))).scalars().all()
+    return {"status": "success", "days": days, **experiment_summary(rows)}

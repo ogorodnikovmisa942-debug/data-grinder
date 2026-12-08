@@ -23,6 +23,8 @@
                 <div class="lesson-row">
                     <div class="lesson-cat-wrap shrink-0">
                         <pre id="lesson-cat" class="lesson-cat font-mono text-primary" aria-hidden="true"></pre>
+                        <!-- Реакция кота на ответ: 1–6 слов -->
+                        <span id="lesson-cat-say" class="lesson-cat-say hidden" aria-live="polite"></span>
                     </div>
                     <div id="lesson-bubble" onclick="skipLessonTyping()" class="lesson-bubble relative flex-1 min-w-0 rounded-2xl px-4 py-3 bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 cursor-pointer">
                         <p id="lesson-text" class="lesson-text text-sm leading-relaxed" aria-live="polite"></p>
@@ -31,6 +33,9 @@
                 <div id="lesson-visual-slot" class="lesson-visual-slot hidden"></div>
                 <div id="lesson-focus" class="lesson-chips"></div>
                 <div id="lesson-options" class="lesson-options"></div>
+                <!-- Объяснение появляется только после попытки и отвечает на неё -->
+                <div id="lesson-explain" class="lesson-explain hidden" aria-live="polite"></div>
+                <div id="lesson-tools" class="lesson-tools hidden"></div>
                 <p id="lesson-feedback" class="hidden text-xs leading-relaxed font-mono px-1"></p>
                 <ol id="lesson-facts" class="lesson-facts hidden"></ol>
             </div>

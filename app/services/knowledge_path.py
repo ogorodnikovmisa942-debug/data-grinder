@@ -413,7 +413,7 @@ async def _path_plan(db, user_id: str, subject: str) -> dict:
     """Сколько новых карточек осталось и за сколько дней путь будет пройден при текущем дневном лимите."""
     from math import ceil
     left = (await db.execute(
-        select(func.count(Card.id)).where(Card.user_id == user_id, Card.subject == subject, Card.state == 0)
+        select(func.count(Card.id)).where(Card.user_id == user_id, Card.subject == subject, Card.state == 0, Card.is_suspended.isnot(True))
     )).scalar() or 0
     setting = (await db.execute(select(UserSetting).where(UserSetting.user_id == user_id))).scalar_one_or_none()
     limit = setting.daily_limit if setting and setting.daily_limit else 10
@@ -444,7 +444,7 @@ async def get_path_state(db, user_id: str, subject: str) -> dict:
     # «Не вспомнил» освоением не считается: иначе путь можно пройти, ничего не зная.
     totals = dict((await db.execute(
         select(Card.node_id, func.count(Card.id))
-        .where(Card.user_id == user_id, Card.subject == subject, Card.node_id.isnot(None))
+        .where(Card.user_id == user_id, Card.subject == subject, Card.node_id.isnot(None), Card.is_suspended.isnot(True))
         .group_by(Card.node_id)
     )).all())
     recalled = dict((await db.execute(
@@ -671,7 +671,7 @@ async def get_day_plan(db, user_id: str, subject: str) -> dict:
     row = (await db.execute(
         select(Card.node_id, KnowledgeNode.name, func.count(Card.id))
         .join(KnowledgeNode, Card.node_id == KnowledgeNode.id)
-        .where(Card.user_id == user_id, Card.subject == subject, Card.state == 0,
+        .where(Card.user_id == user_id, Card.subject == subject, Card.state == 0, Card.is_suspended.isnot(True),
                Card.node_id.in_(unlocked_node_ids_subquery(user_id)))
         .group_by(Card.node_id, KnowledgeNode.name, KnowledgeNode.tier, KnowledgeNode.order_idx)
         .order_by(KnowledgeNode.tier, KnowledgeNode.order_idx)
@@ -749,7 +749,7 @@ async def next_path_step(db, user_id: str, subject: str, done: list[str], scope:
         return await next_exam_step(db, user_id, subject, done, extra)
     used = {t: done.count(t) for t in RUN_STEP_LIMITS}
     now = utc_now()
-    base = [Card.user_id == user_id, Card.subject == subject]
+    base = [Card.user_id == user_id, Card.subject == subject, Card.is_suspended.isnot(True)]
     topic = scope == "topic"
 
     # 0. Вводный урок курса: один раз, самым первым шагом (масштаб, разделы и порядок — до первой темы)

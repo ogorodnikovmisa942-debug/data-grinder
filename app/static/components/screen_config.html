@@ -48,6 +48,15 @@
                 </div>
             </div>
 
+            <!-- Текст урока: сразу целиком (по умолчанию) или печатью по буквам -->
+            <div class="cfg-card shrink-0">
+                <div class="cfg-card-head"><span class="cfg-card-title">Текст урока</span></div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="btn-lesson-text-instant" onclick="setLessonTypingPref(false)" class="cfg-option cfg-assoc cfg-option-on"><span class="cfg-option-main">Сразу</span><span class="cfg-option-sub">весь текст целиком</span></button>
+                    <button type="button" id="btn-lesson-text-typing" onclick="setLessonTypingPref(true)" class="cfg-option cfg-assoc"><span class="cfg-option-main">По буквам</span><span class="cfg-option-sub">кот печатает</span></button>
+                </div>
+            </div>
+
             <div class="w-full h-px bg-outline-variant my-xs opacity-40 shrink-0"></div>
 
             <!-- СЕКЦИЯ 2: СОЗДАНИЕ КАРТОЧЕК С ПОМОЩЬЮ ИИ (DEEPSEEK V4.1 FLASH) -->
