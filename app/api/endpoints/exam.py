@@ -15,7 +15,8 @@ from app.database.session import get_db
 from app.services.card_db_sync import check_experiment_lock
 from app.services.exam_prep import (
     MAX_TICKETS, MIN_TICKETS, apply_emergency, create_plan, deactivate_plan, emergency_overview, exam_overview, exam_priorities,
-    get_active_plan, parse_ticket_list, set_ticket_answer, simulator_check, simulator_draw, skip_ticket, start_matching, undo_emergency,
+    get_active_plan, parse_ticket_list, set_ticket_answer, simulator_check, simulator_draw, skip_ticket, start_matching, ticket_detail,
+    undo_emergency,
 )
 from app.services.text_extract import ExtractError, MAX_EXTRACT_BYTES, extract_text
 from app.services.graph_service import resolve_subject_alias
@@ -169,14 +170,23 @@ async def undo_exam_emergency(subject: str, current_user: str = Depends(get_curr
 
 
 @router.get("/exam/{subject}/simulator/draw")
-async def draw_simulator_ticket(subject: str, exclude: str = "", current_user: str = Depends(get_current_user_id),
+async def draw_simulator_ticket(subject: str, exclude: str = "", only_changes: bool = False, current_user: str = Depends(get_current_user_id),
                                 db: AsyncSession = Depends(get_db)):
     """Симулятор: случайный билет из тех, чьи темы уже пройдены, и время на ответ."""
     ids = [int(x) for x in exclude.split(",") if x.strip().isdigit()][:200]
     try:
-        return await simulator_draw(db, current_user, _subject(subject), ids)
+        return await simulator_draw(db, current_user, _subject(subject), ids, only_changes=only_changes)
     except LookupError as e:
         raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/exam/ticket/{ticket_id}")
+async def get_ticket(ticket_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    """Билет по пунктам: тезисы эталона, темы и изменения «⚡» (готовые колоды)."""
+    try:
+        return await ticket_detail(db, current_user, ticket_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 class SimulatorAnswerIn(BaseModel):

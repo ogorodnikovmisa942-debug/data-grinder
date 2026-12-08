@@ -388,6 +388,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                 answer_type=c.get("answer_type"),
                 distractors=c.get("distractors"),
                 key_points=c.get("key_points") or None,   # тезисы для проверки письменного ответа (готовые колоды)
+                change_id=(str(c["change_id"])[:40] if c.get("change_id") else None),   # «⚡ изменилось» (готовые колоды)
                 next_review=now,
             ))
             cards_created += 1

@@ -107,6 +107,7 @@ async def get_session_cards(
     due_only: Annotated[bool, Query(description="Заучивание — только карточки, у которых подошёл срок")] = False,
     exam_plan: Annotated[Optional[int], Query(description="Режим экзамена: карточки билетов этого плана")] = None,
     exam_drill: Annotated[bool, Query(description="Режим экзамена: прогон уже отвеченных билетов")] = False,
+    only_changes: Annotated[bool, Query(description="Готовые колоды: только карточки «⚡ изменилось»")] = False,
     current_user: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db)
 ):
@@ -146,6 +147,8 @@ async def get_session_cards(
     )
     if subject != 'all':
         review_stmt = review_stmt.filter(Card.subject.in_(sub_aliases))
+    if only_changes:
+        review_stmt = review_stmt.filter(Card.change_id.isnot(None))
     # Сначала самые просроченные; внутри предмета темы чередуются ниже (interleaving)
     review_stmt = review_stmt.order_by(Card.next_review.asc(), Card.id.asc())
     review_res = await db.execute(review_stmt)
@@ -159,6 +162,8 @@ async def get_session_cards(
     )
     if subject != 'all':
         intra_stmt = intra_stmt.filter(Card.subject.in_(sub_aliases))
+    if only_changes:
+        intra_stmt = intra_stmt.filter(Card.change_id.isnot(None))
     if due_only:
         intra_stmt = intra_stmt.filter(Card.next_review <= now)
     intra_stmt = intra_stmt.order_by(Card.next_review.asc(), Card.id.asc())
@@ -205,6 +210,8 @@ async def get_session_cards(
         )
         if subject != 'all':
             new_stmt = new_stmt.filter(Card.subject.in_(sub_aliases))
+        if only_changes:
+            new_stmt = new_stmt.filter(Card.change_id.isnot(None))
         new_stmt = new_stmt.order_by(Card.lesson_flag.is_(None), Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(allowed_new_count)
         new_res = await db.execute(new_stmt)
         new_cards = new_res.scalars().all()
@@ -223,13 +230,15 @@ async def get_session_cards(
         )
         if subject != 'all':
             extra_stmt = extra_stmt.filter(Card.subject.in_(sub_aliases))
+        if only_changes:
+            extra_stmt = extra_stmt.filter(Card.change_id.isnot(None))
         extra_stmt = extra_stmt.order_by(Card.topological_rank.asc(), Card.subject.asc(), Card.id.asc()).limit(extra_limit)
         extra_res = await db.execute(extra_stmt)
         new_cards = extra_res.scalars().all()
 
     if exam_plan is not None:
         # Режим экзамена: новые готовые билеты или прогон уже отвеченных (сначала самые шаткие)
-        full_pool = await exam_session_cards(db, current_user, exam_plan, drill=exam_drill, limit=limit_cards)
+        full_pool = await exam_session_cards(db, current_user, exam_plan, drill=exam_drill, limit=limit_cards, only_changes=only_changes)
     elif mode == "new":
         # Режим "Учить новое": СТРОГО только новые карточки (state == 0), ни одной старой
         full_pool = new_cards
@@ -246,6 +255,8 @@ async def get_session_cards(
         cram_stmt = select(Card).filter(Card.user_id == current_user, Card.state.in_([1, 2, 3]), Card.is_suspended.isnot(True))
         if subject != 'all':
             cram_stmt = cram_stmt.filter(Card.subject.in_(sub_aliases))
+        if only_changes:
+            cram_stmt = cram_stmt.filter(Card.change_id.isnot(None))
         cram_cards = (await db.execute(cram_stmt)).scalars().all()
         cram_done_today = set((await db.execute(
             select(ReviewLog.card_id).where(

@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.database.models import KnowledgeNode, Card, LearningEvent, LearnerContext, utc_now
 from app.database.session import get_db
 from app.services import lesson_flow
+from app.services.client_requests import already_done, commit_once
 from app.services.knowledge_path import (
     get_path_state, is_node_open, complete_lesson, fact_texts, next_path_step, get_day_plan, get_today_summary,
     normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source,
@@ -31,6 +32,7 @@ class CompleteLessonIn(BaseModel):
     checkpoint_score: int = Field(0, ge=0, le=10)
     # Карточки экранов урока, где человек ошибся или отметил «удивило»: они идут первыми и помечены
     flags: list[LessonFlagIn] = Field(default_factory=list, max_length=60)
+    client_id: str | None = Field(None, max_length=64)   # id запроса с телефона: повтор после обрыва не пишется дважды
 
 
 class LessonEventIn(BaseModel):
@@ -43,6 +45,7 @@ class LessonEventIn(BaseModel):
 
 class LessonEventsIn(BaseModel):
     events: list[LessonEventIn] = Field(default_factory=list, max_length=80)
+    client_id: str | None = Field(None, max_length=64)
 
 
 class LearnerContextIn(BaseModel):
@@ -164,6 +167,8 @@ async def post_lesson_events(node_id: int, payload: LessonEventsIn, current_user
                              db: AsyncSession = Depends(get_db)):
     """Чтение урока для эксперимента с подачей текста: время на экране, пропуски, ответы, «удивило», закрытие."""
     node = await _get_own_node(db, current_user, node_id)
+    if await already_done(db, current_user, payload.client_id):
+        return {"status": "success", "saved": 0, "duplicate": True}
     variant = lesson_flow.assign_variant(current_user, node.id)
     saved = 0
     for e in payload.events:
@@ -173,7 +178,8 @@ async def post_lesson_events(node_id: int, payload: LessonEventsIn, current_user
         db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind=e.kind, variant=variant,
                              screen=e.screen, duration_ms=e.duration_ms, words=e.words, payload=extra))
         saved += 1
-    await db.commit()
+    if not await commit_once(db, current_user, payload.client_id, "lesson_events"):
+        return {"status": "success", "saved": 0, "duplicate": True}
     return {"status": "success", "saved": saved, "variant": variant}
 
 
@@ -262,12 +268,15 @@ async def complete_node_lesson(
     node = await _get_own_node(db, current_user, node_id)
     if node.node_key != INTRO_KEY and not await is_node_open(db, current_user, node):
         raise HTTPException(status_code=403, detail="Узел ещё закрыт")
+    if await already_done(db, current_user, payload.client_id):
+        return {"status": "success", "node_id": node.id, "flagged": 0, "duplicate": True}
     await complete_lesson(db, current_user, node.id, payload.checkpoint_score)
     flagged = await _apply_lesson_flags(db, current_user, node, payload.flags)
     db.add(LearningEvent(user_id=current_user, subject=node.subject, node_id=node.id, kind="complete",
                          variant=lesson_flow.assign_variant(current_user, node.id),
                          payload={"score": payload.checkpoint_score, "flagged": flagged}))
-    await db.commit()
+    if not await commit_once(db, current_user, payload.client_id, "complete"):
+        return {"status": "success", "node_id": node.id, "flagged": 0, "duplicate": True}
     return {"status": "success", "node_id": node.id, "flagged": flagged}
 
 
@@ -281,6 +290,7 @@ class PretestAttemptIn(BaseModel):
     guess: str | None = Field(None, max_length=300)     # догадка своими словами; пусто — «Не знаю»
     confidence: str | None = Field(None, pattern="^(sure|unsure)$")
     time_ms: int | None = Field(None, ge=0, le=3_600_000)
+    client_id: str | None = Field(None, max_length=64)  # id запроса с телефона: повтор после обрыва не пишется дважды
 
 
 @router.post("/path/node/{node_id}/pretest")
@@ -297,9 +307,12 @@ async def log_pretest_attempt(
     item = find_item(node, payload.question_id)
     if not item:
         raise HTTPException(status_code=404, detail="Вопрос предтеста не найден")
+    if await already_done(db, current_user, payload.client_id):
+        return {"status": "success", "duplicate": True}
     attempt = await record_attempt(db, current_user, node, item, choice=payload.choice, guess=payload.guess,
                                    confidence=payload.confidence, time_ms=payload.time_ms)
-    await db.commit()
+    if not await commit_once(db, current_user, payload.client_id, "pretest"):
+        return {"status": "success", "duplicate": True}
     return {"status": "success", "correct": attempt.correct}
 
 
