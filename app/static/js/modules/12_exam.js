@@ -527,9 +527,9 @@ function renderExamReadiness(data) {
     if (data.phase === 'drill') {
         note.textContent = 'Идёт прогон билетов: закрепляй самые шаткие, новые темы уже не успеть.';
     } else if (r.will_make_it) {
-        note.textContent = `При нынешнем темпе успеешь пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
+        note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
     } else {
-        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеешь закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
+        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеете закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
     }
 }
 

@@ -248,7 +248,7 @@ function settleWaiter(clientId, outcome) {
     if (w) { answerWaiters.delete(clientId); w(outcome); }
 }
 
-// Тихая отметка внизу: нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
+// Тихая отметка вверху (внизу перекрывала кнопки ответа): нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
@@ -263,7 +263,7 @@ function renderAnswerSyncBadge() {
         el.type = 'button';
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
-        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
+        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--tg-safe-top,0px) + 10px);z-index:9999;' +
             'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
             'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);

@@ -1110,6 +1110,10 @@ html, body {
 .exam-sim-timer { font: 700 22px/1 "JetBrains Mono", ui-monospace, monospace; text-align: center; }
 .exam-sim-timer.over { color: var(--dg-red); }
 .exam-sim-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
+ul.exam-sim-list { list-style: disc; }
+ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
+.exam-sim-list li + li { margin-top: 4px; }
+.exam-sim-list li::marker { color: var(--md-sys-color-outline, #9ca3af); }
 .exam-sim-hit { color: var(--dg-green-ink); }
 .exam-sim-miss { color: var(--dg-red); }
 .exam-chips { display: flex; flex-wrap: wrap; gap: 6px; }

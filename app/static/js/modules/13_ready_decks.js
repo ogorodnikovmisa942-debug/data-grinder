@@ -2,6 +2,15 @@
 // ГОТОВЫЕ КОЛОДЫ: список колод из data/decks/ и загрузка себе (темы, уроки, карточки, билеты) — без ИИ.
 // ============================================================================
 
+function deckCount(n, one, few, many) {
+    const m10 = n % 10, m100 = n % 100;
+    const w = m10 === 1 && m100 !== 11 ? one : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many);
+    return `${n} ${w}`;
+}
+const deckTopics = n => deckCount(n, 'тема', 'темы', 'тем');
+const deckCards = n => deckCount(n, 'карточка', 'карточки', 'карточек');
+const deckTickets = n => deckCount(n, 'билет', 'билета', 'билетов');
+
 function readyDeckDefaultDate(days) {
     const d = new Date();
     d.setDate(d.getDate() + (Number(days) || 7));
@@ -88,7 +97,7 @@ async function previewDeckFile(file, box) {
 
 function renderDeckPreview(file, p, box) {
     box.innerHTML = '';
-    const lines = [`${p.title}: ${p.topics} тем, ${p.cards} карточек`];
+    const lines = [`${p.title}: ${deckTopics(p.topics)}, ${deckCards(p.cards)}`];
     if (p.cards_with_options < p.cards) lines.push('Без вариантов ответа карточки пойдут в режиме «показать ответ и оценить себя».');
     if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, прогресс по карточкам обнулится.');
     box.appendChild(oqEl('div', { class: 'text-[11px] text-neutral-900 dark:text-neutral-100 whitespace-pre-line', text: lines.join('\n') }));
@@ -123,7 +132,7 @@ async function commitDeckFile(file, p, examDate, btn, box) {
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
         box.innerHTML = '';
         if (typeof apiInvalidate === 'function') apiInvalidate();
-        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек. Нажмите «Начать».`, 'success');
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}. Нажмите «Начать».`, 'success');
         if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
         else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
         if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
@@ -148,7 +157,7 @@ function renderReadyDeck(d) {
     btn.addEventListener('click', () => importReadyDeck(d, dateInput.value, btn));
     return oqEl('div', { class: 'flex flex-col gap-1.5' }, [
         oqEl('div', { class: 'text-xs font-medium text-neutral-900 dark:text-neutral-100', text: d.title || d.id }),
-        oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${d.topics} тем · ${d.cards} карточек · ${d.tickets} билетов` }),
+        oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${deckTopics(d.topics)} · ${deckCards(d.cards)} · ${deckTickets(d.tickets)}` }),
         oqEl('label', { class: 'flex items-center gap-2 text-[10px] text-neutral-500' }, ['Экзамен', dateInput]),
         oqEl('div', { class: 'flex gap-2' }, [btn]),
     ]);
@@ -194,7 +203,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         }
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
         if (typeof apiInvalidate === 'function') apiInvalidate();
-        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Нажмите «Начать».`, 'success');
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}, ${deckTickets(data.tickets)}. Нажмите «Начать».`, 'success');
         // Сразу на стартовый экран предмета: дальше одна кнопка «Начать» ведёт по плану (урок, карточки, билеты)
         if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
         else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();

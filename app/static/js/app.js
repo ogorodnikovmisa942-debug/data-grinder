@@ -248,7 +248,7 @@ function settleWaiter(clientId, outcome) {
     if (w) { answerWaiters.delete(clientId); w(outcome); }
 }
 
-// Тихая отметка внизу: нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
+// Тихая отметка вверху (внизу перекрывала кнопки ответа): нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
@@ -263,7 +263,7 @@ function renderAnswerSyncBadge() {
         el.type = 'button';
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
-        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
+        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--tg-safe-top,0px) + 10px);z-index:9999;' +
             'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
             'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);
@@ -13975,9 +13975,9 @@ function renderExamReadiness(data) {
     if (data.phase === 'drill') {
         note.textContent = 'Идёт прогон билетов: закрепляй самые шаткие, новые темы уже не успеть.';
     } else if (r.will_make_it) {
-        note.textContent = `При нынешнем темпе успеешь пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
+        note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
     } else {
-        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеешь закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
+        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеете закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
     }
 }
 
@@ -14366,6 +14366,15 @@ window.examSecondary = async function() {
 // ГОТОВЫЕ КОЛОДЫ: список колод из data/decks/ и загрузка себе (темы, уроки, карточки, билеты) — без ИИ.
 // ============================================================================
 
+function deckCount(n, one, few, many) {
+    const m10 = n % 10, m100 = n % 100;
+    const w = m10 === 1 && m100 !== 11 ? one : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many);
+    return `${n} ${w}`;
+}
+const deckTopics = n => deckCount(n, 'тема', 'темы', 'тем');
+const deckCards = n => deckCount(n, 'карточка', 'карточки', 'карточек');
+const deckTickets = n => deckCount(n, 'билет', 'билета', 'билетов');
+
 function readyDeckDefaultDate(days) {
     const d = new Date();
     d.setDate(d.getDate() + (Number(days) || 7));
@@ -14452,7 +14461,7 @@ async function previewDeckFile(file, box) {
 
 function renderDeckPreview(file, p, box) {
     box.innerHTML = '';
-    const lines = [`${p.title}: ${p.topics} тем, ${p.cards} карточек`];
+    const lines = [`${p.title}: ${deckTopics(p.topics)}, ${deckCards(p.cards)}`];
     if (p.cards_with_options < p.cards) lines.push('Без вариантов ответа карточки пойдут в режиме «показать ответ и оценить себя».');
     if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, прогресс по карточкам обнулится.');
     box.appendChild(oqEl('div', { class: 'text-[11px] text-neutral-900 dark:text-neutral-100 whitespace-pre-line', text: lines.join('\n') }));
@@ -14487,7 +14496,7 @@ async function commitDeckFile(file, p, examDate, btn, box) {
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
         box.innerHTML = '';
         if (typeof apiInvalidate === 'function') apiInvalidate();
-        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек. Нажмите «Начать».`, 'success');
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}. Нажмите «Начать».`, 'success');
         if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
         else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
         if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
@@ -14512,7 +14521,7 @@ function renderReadyDeck(d) {
     btn.addEventListener('click', () => importReadyDeck(d, dateInput.value, btn));
     return oqEl('div', { class: 'flex flex-col gap-1.5' }, [
         oqEl('div', { class: 'text-xs font-medium text-neutral-900 dark:text-neutral-100', text: d.title || d.id }),
-        oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${d.topics} тем · ${d.cards} карточек · ${d.tickets} билетов` }),
+        oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${deckTopics(d.topics)} · ${deckCards(d.cards)} · ${deckTickets(d.tickets)}` }),
         oqEl('label', { class: 'flex items-center gap-2 text-[10px] text-neutral-500' }, ['Экзамен', dateInput]),
         oqEl('div', { class: 'flex gap-2' }, [btn]),
     ]);
@@ -14558,7 +14567,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         }
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
         if (typeof apiInvalidate === 'function') apiInvalidate();
-        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Нажмите «Начать».`, 'success');
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}, ${deckTickets(data.tickets)}. Нажмите «Начать».`, 'success');
         // Сразу на стартовый экран предмета: дальше одна кнопка «Начать» ведёт по плану (урок, карточки, билеты)
         if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
         else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
