@@ -28,6 +28,9 @@ def build_admin_keyboard(phase: int, ai_provider: str | None = None, ai_model: s
         [
             InlineKeyboardButton(text="🤖 Телеметрия ИИ (CSV)", callback_data="admin_export_telemetry")
         ],
+        [
+            InlineKeyboardButton(text="📊 Отчёты", callback_data="admin_reports")
+        ],
         [phase_toggle],
         [
             InlineKeyboardButton(text="🏁 Завершить эксперимент (освободить всех)", callback_data="admin_finish_experiment")
