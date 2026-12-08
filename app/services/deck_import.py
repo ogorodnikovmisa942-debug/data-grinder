@@ -142,7 +142,11 @@ def topic_pretest(t: dict) -> dict | None:
 def topic_lesson(t: dict) -> dict:
     """Урок темы без ИИ: экран «о чём билет» и по экрану на тезис эталонного ответа; претест — вопросом урока
     (приложение задаёт первый вопрос до урока как «угадай» и повторяет в конце)."""
-    screens = [{"say": f"Билет {t['n']}. {t['title']}. {t.get('summary') or ''}".strip(), "emo": "talk", "focus": []}]
+    if t.get("outline"):
+        intro = f"Билет {t['n']}. {t['title']}. {t.get('summary') or ''}"
+    else:   # своя колода без тезисов: короткий экран-заглушка вместо урока
+        intro = f"Тема «{t['title']}». {t.get('summary') or ''} Карточек в теме: {len(t.get('cards') or [])}."
+    screens = [{"say": intro.strip(), "emo": "talk", "focus": []}]
     screens += [{"say": o["text"], "emo": "talk", "focus": []} for o in t.get("outline") or []]
     screens = screens[:MAX_LESSON_SCREENS]
     if len(screens) > 1:
@@ -246,8 +250,9 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
             "n": t.get("n", i), "question": t["title"], "node_ids": [node_by_name[t["title"][:120]]],
             "points": ticket_points(t), "changes": list(t.get("changes") or []),
         } for i, t in enumerate(deck["topics"], 1) if t.get("outline")]
-        plan = await create_ready_plan(db, user_id, subject, (deck.get("exam") or {}).get("title") or "Билеты",
-                                       exam_date, tickets, deck_meta=deck_meta(deck, {t["n"] for t in tickets}))
-        result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat())
+        if tickets:     # колода без билетов (своя, из Anki) обходится без плана экзамена
+            plan = await create_ready_plan(db, user_id, subject, (deck.get("exam") or {}).get("title") or "Билеты",
+                                           exam_date, tickets, deck_meta=deck_meta(deck, {t["n"] for t in tickets}))
+            result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat())
     await db.commit()
     return result
