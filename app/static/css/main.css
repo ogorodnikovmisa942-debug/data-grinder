@@ -1112,6 +1112,17 @@ html, body {
 .exam-sim-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
 .exam-sim-hit { color: var(--dg-green-ink); }
 .exam-sim-miss { color: var(--dg-red); }
+.exam-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.exam-chip { min-width: 36px; padding: 6px 10px; border-radius: 10px; border: 1px solid #e5e5e5; background: transparent; color: inherit; font: 700 12px/1 "JetBrains Mono", ui-monospace, monospace; cursor: pointer; }
+.dark .exam-chip { border-color: #2a2a2a; }
+.exam-chip.flash, .exam-flash-mark { color: var(--dg-violet); border-color: var(--dg-violet-line); background: var(--dg-violet-soft); }
+.exam-flash-mark { display: inline-block; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--dg-violet-line); font-size: 10px; font-weight: 700; margin-left: 6px; vertical-align: 1px; }
+.exam-item { cursor: pointer; }
+.exam-item.today .exam-item-q::before { content: "сегодня"; display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 8px; background: var(--dg-green); color: #ffffff; font: 700 9px/1.4 "JetBrains Mono", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.05em; vertical-align: 1px; }
+.exam-toggle { width: 20px; height: 20px; accent-color: var(--dg-violet); flex-shrink: 0; }
+.exam-change { padding: 10px; border-radius: 12px; border: 1px solid var(--dg-violet-line); background: var(--dg-violet-soft); font-size: 12px; line-height: 1.45; }
+.exam-change b { display: block; margin-bottom: 2px; }
+.exam-change .before { color: #8a8a8a; }
 .starter-priority { margin-top: 6px; }
 .starter-priority.hidden { display: none; }
 

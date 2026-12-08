@@ -42,15 +42,35 @@ function renderReadyDeck(d) {
     ]);
 }
 
+// После обрыва связи: есть ли уже готовый план этой колоды (тогда предмет возвращается, иначе пусто)
+async function readyDeckAlreadyLoaded(d) {
+    if (!d.subject) return '';
+    try {
+        const plan = await apiGetJson(`/api/exam/${encodeURIComponent(d.subject)}`, { ttl: 0, stale: false });
+        return plan && plan.active && plan.status === 'ready' ? d.subject.toLowerCase() : '';
+    } catch (_) { return ''; }
+}
+
 async function importReadyDeck(d, examDate, btn, replace = false) {
     btn.disabled = true;
     const label = btn.textContent;
     btn.textContent = 'Загружаю…';
     try {
-        const res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ exam_date: examDate || null, replace }),
-        });
+        // Загрузка колоды дольше обычного запроса (сотни карточек): ждём до минуты
+        const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ exam_date: examDate || null, replace }) };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(60000);
+        let res;
+        try {
+            res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, opts);
+        } catch (netErr) {
+            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене и обнулит прогресс)
+            const loaded = await readyDeckAlreadyLoaded(d);
+            if (!loaded) throw netErr;
+            showToast('Колода уже загружена. Нажмите «Начать».', 'success');
+            if (typeof openReadySubject === 'function') await openReadySubject(loaded);
+            return;
+        }
         const data = await res.json().catch(() => ({}));
         if (res.status === 409 && !replace) {
             if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по её карточкам обнулится.')) {
@@ -61,8 +81,11 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
             return;
         }
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
-        showToast(`Готово: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Начните с вводного урока.`, 'success');
-        if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        if (typeof apiInvalidate === 'function') apiInvalidate();
+        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Нажмите «Начать».`, 'success');
+        // Сразу на стартовый экран предмета: дальше одна кнопка «Начать» ведёт по плану (урок, карточки, билеты)
+        if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
+        else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
         if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
     } catch (e) {
         showToast(e.message || 'Не удалось загрузить колоду. Проверьте связь.', 'error');

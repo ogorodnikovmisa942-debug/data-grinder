@@ -421,6 +421,7 @@ async def _plan_context(db, user_id: str, plan: ExamPlan) -> dict:
         "studied": studied, "status": status, "today": today, "days_left": days_left,
         "remaining": remaining, "done_today": len(required & done_today),
         "quota": lesson_quota(remaining, len(required & done_today), days_left), "cards": cards,
+        "deck_meta": plan.deck_meta,
     }
 
 
@@ -478,7 +479,7 @@ async def exam_overview(db, user_id: str, subject: str) -> dict:
         card = ctx["cards"].get(t.card_id)
         items.append({
             "id": t.id, "n": t.order_idx, "question": t.question, "status": t.status,
-            "flash": ticket_flash(t), "today": t.order_idx in today_ns,
+            "flash": ticket_flash(t), "changes": list(t.changes or []), "today": t.order_idx in today_ns,
             "nodes": [names[i] for i in (t.node_ids or []) if i in names],
             "ready": _ticket_ready(t, ctx["studied"]),
             "answered": bool(card and card.state != 0),
@@ -623,7 +624,9 @@ def exam_forecast(ctx: dict, pace: float) -> dict:
 
 def _emergency(ctx: dict) -> dict:
     learn_days = max(0, ctx["days_left"] - EXAM_RESERVE_DAYS)
-    capacity = learn_days * MAX_LESSONS_PER_DAY
+    # Готовая колода сама задаёт посильный дневной объём (её план: до 9 билетов в день, уроки короткие)
+    per_day = max([MAX_LESSONS_PER_DAY] + [len(d.get("tickets") or []) for d in (ctx.get("deck_meta") or {}).get("plan") or []])
+    capacity = learn_days * per_day
     chosen, covered = greedy_tickets(ctx["active"], ticket_needs(ctx), capacity)
     keep = {t.id for t in chosen}
     needed = ctx["days_left"] >= 0 and ctx["remaining"] > capacity

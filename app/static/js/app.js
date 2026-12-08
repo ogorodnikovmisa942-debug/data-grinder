@@ -104,9 +104,73 @@ async function apiFetch(url, options = {}) {
     if (!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         opts.signal = AbortSignal.timeout(12000);
     }
-    
-    return fetch(url, opts);
+
+    const method = String(opts.method || 'GET').toUpperCase();
+    let res;
+    try {
+        res = await fetch(url, opts);
+    } catch (e) {
+        // Сети нет или она не ответила: показываем тихую отметку вместо ошибок, ответы лежат в очереди
+        if (e && (e.name === 'TypeError' || e.name === 'TimeoutError')) setNetworkState(false);
+        throw e;
+    }
+    setNetworkState(true);
+    // Любая успешная запись меняет состояние на сервере: ранее прочитанное (план, счётчики, следующий шаг) устарело
+    if (method !== 'GET' && method !== 'HEAD' && res.ok) apiInvalidate();
+    return res;
 }
+
+// ============================================================================
+// СЕТЬ: отметка «нет сети» и короткая память для повторяющихся чтений (смена экранов не должна перезапрашивать одно и то же)
+// ============================================================================
+let networkOnline = true;
+function setNetworkState(online) {
+    if (networkOnline === online) return;
+    networkOnline = online;
+    if (typeof renderAnswerSyncBadge === 'function') renderAnswerSyncBadge();
+    if (online && typeof flushAnswerQueue === 'function' && answerQueue.length && !answerFlushing) flushAnswerQueue(true);
+}
+
+const apiCache = new Map();      // url -> { t, data }
+const apiLastGood = new Map();   // url -> data: на случай обрыва связи показываем последнее известное
+const apiInflight = new Map();   // url -> Promise: одинаковые запросы подряд идут одним
+let apiCacheGen = 0;
+
+function apiInvalidate() {
+    apiCacheGen++;
+    apiCache.clear();
+    apiInflight.clear();
+}
+window.apiInvalidate = apiInvalidate;
+
+// JSON по GET с короткой памятью (ttl, мс). Сбой сети при stale=true отдаёт последнее известное значение;
+// ответ сервера с ошибкой (4xx/5xx) всегда бросает исключение со status.
+window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
+    const hit = apiCache.get(url);
+    if (hit && Date.now() - hit.t < ttl) return hit.data;
+    if (apiInflight.has(url)) return apiInflight.get(url);
+    const gen = apiCacheGen;
+    const p = (async () => {
+        let res;
+        try {
+            res = await apiFetch(url);
+        } catch (e) {
+            if (stale && apiLastGood.has(url)) return apiLastGood.get(url);
+            throw e;
+        }
+        if (!res.ok) {
+            const err = new Error(`HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+        }
+        const data = await res.json();
+        apiLastGood.set(url, data);
+        if (gen === apiCacheGen) apiCache.set(url, { t: Date.now(), data });
+        return data;
+    })();
+    apiInflight.set(url, p);
+    try { return await p; } finally { if (apiInflight.get(url) === p) apiInflight.delete(url); }
+};
 
 // ============================================================================
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
@@ -150,6 +214,8 @@ window.alert = function(message) {
 // ============================================================================
 // НАДЁЖНАЯ ОТПРАВКА ОТВЕТОВ: очередь в localStorage, повторы, идемпотентность (client_id)
 // Ответ ставится в очередь сразу, уходит на сервер по порядку; при сбое сети остаётся и уходит позже.
+// В очереди — ответы на карточки (/api/answer) и записи урока (предтест, прохождение, события): у записи есть url.
+// Сервер по client_id узнаёт повтор и не записывает его второй раз.
 // ============================================================================
 const ANSWER_QUEUE_KEY = 'dg_answer_queue_v1';
 const ANSWER_QUEUE_MAX = 500;
@@ -158,6 +224,7 @@ let answerFlushing = false;
 let answerRetryTimer = null;
 let answerRetryDelay = 4000;
 let answerLastFailed = false;
+const answerWaiters = new Map();   // client_id -> resolve: кто ждёт исхода конкретной записи ('sent' | 'queued' | 'rejected')
 
 function newClientId() {
     try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (_) {}
@@ -172,17 +239,24 @@ function restoreAnswerQueue() {
     try {
         const raw = localStorage.getItem(ANSWER_QUEUE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.card_id && x.client_id).slice(-ANSWER_QUEUE_MAX);
+        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.client_id && (x.card_id || x.url)).slice(-ANSWER_QUEUE_MAX);
     } catch (_) { answerQueue = []; }
 }
 
+function settleWaiter(clientId, outcome) {
+    const w = answerWaiters.get(clientId);
+    if (w) { answerWaiters.delete(clientId); w(outcome); }
+}
+
+// Тихая отметка внизу: нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
-    if (!pending || !answerLastFailed) {
+    if (networkOnline && (!pending || !answerLastFailed)) {
         if (el) el.remove();
         return;
     }
+    if (!document.body) return;
     if (!el) {
         el = document.createElement('button');
         el.id = 'answer-sync-badge';
@@ -190,16 +264,20 @@ function renderAnswerSyncBadge() {
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
         el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
-            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:8px 14px;border-radius:16px;border:1px solid #f59e0b;background:#1c1917;color:#fbbf24;font:600 12px/1.3 monospace;cursor:pointer;';
+            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
+            'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);
         document.body.appendChild(el);
     }
-    el.textContent = `Не отправлено ответов: ${pending}. Нажмите, чтобы повторить`;
+    el.textContent = pending
+        ? `Нет сети, ответы сохранятся (${pending})`
+        : 'Нет сети, ответы сохранятся';
 }
 
 function scheduleAnswerRetry() {
     answerLastFailed = true;
     renderAnswerSyncBadge();
+    answerQueue.forEach(it => settleWaiter(it.client_id, 'queued'));
     if (answerRetryTimer) return;
     answerRetryTimer = setTimeout(() => {
         answerRetryTimer = null;
@@ -216,13 +294,15 @@ async function flushAnswerQueue(manual = false) {
     try {
         while (answerQueue.length) {
             const item = answerQueue[0];
+            const url = item.url || '/api/answer';
+            const opts = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item.url ? { ...(item.body || {}), client_id: item.client_id } : item)
+            };
             let res;
             try {
-                res = await apiFetch('/api/answer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(item)
-                });
+                res = item.url ? await apiFetch(item.url, opts) : await apiFetch('/api/answer', opts);
             } catch (_) {
                 scheduleAnswerRetry();
                 return;
@@ -232,11 +312,13 @@ async function flushAnswerQueue(manual = false) {
                 persistAnswerQueue();
                 sentAny = true;
                 answerRetryDelay = 4000;
+                settleWaiter(item.client_id, 'sent');
             } else if (res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status)) {
-                // Ответ невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
-                console.warn('[Data Grinder] Ответ отклонён сервером, пропускаю:', res.status, item.card_id);
+                // Запись невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
+                console.warn('[Data Grinder] Запись отклонена сервером, пропускаю:', res.status, url);
                 answerQueue.shift();
                 persistAnswerQueue();
+                settleWaiter(item.client_id, 'rejected');
             } else {
                 scheduleAnswerRetry();
                 return;
@@ -252,12 +334,27 @@ async function flushAnswerQueue(manual = false) {
     }
 }
 
-// Единая точка отправки ответа: ставит в очередь и запускает отправку
-window.queueAnswer = function(payload) {
-    answerQueue.push({ ...payload, client_id: newClientId(), answered_at: Date.now() });
+function pushQueueItem(item) {
+    answerQueue.push(item);
     if (answerQueue.length > ANSWER_QUEUE_MAX) answerQueue.shift();
     persistAnswerQueue();
+    apiInvalidate();   // состояние на сервере вот-вот изменится: прочитанное раньше (счётчики, следующий шаг) устарело
+}
+
+// Единая точка отправки ответа на карточку: ставит в очередь и запускает отправку
+window.queueAnswer = function(payload) {
+    pushQueueItem({ ...payload, client_id: newClientId(), answered_at: Date.now() });
     return flushAnswerQueue();
+};
+
+// Запись урока и т.п. через ту же очередь: { url, body }. Возвращает 'sent' (дошла), 'queued' (нет сети: сохранена,
+// уйдёт сама) или 'rejected' (сервер не принял). Тот же client_id при повторе: сервер не запишет дважды.
+window.queueRequest = function(url, body) {
+    const clientId = newClientId();
+    const outcome = new Promise(resolve => answerWaiters.set(clientId, resolve));
+    pushQueueItem({ url, body: body || {}, client_id: clientId, queued_at: Date.now() });
+    flushAnswerQueue();
+    return outcome;
 };
 
 restoreAnswerQueue();
@@ -276,7 +373,8 @@ async function syncUserTimezone() {
     } catch (_) {}
 }
 window.addEventListener('load', () => { setTimeout(syncUserTimezone, 1500); });
-window.addEventListener('online', () => flushAnswerQueue(true));
+window.addEventListener('online', () => { setNetworkState(true); flushAnswerQueue(true); });
+window.addEventListener('offline', () => setNetworkState(false));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushAnswerQueue(); });
 window.addEventListener('load', () => { if (answerQueue.length) flushAnswerQueue(); });
 
@@ -2094,7 +2192,7 @@ async function fetchActiveSession(mode = 'mixed') {
         currentSessionMode = mode;
         const run = (window.pathRun && window.pathRun.active) ? window.pathRun.sessionQuery() : null;
         const targetSub = run ? run.subject : currentSubject;
-        const runParams = run ? run.params : '';
+        const runParams = (run ? run.params : '') + (typeof examOnlyChanges === 'function' && examOnlyChanges(targetSub) ? '&only_changes=true' : '');
         const response = await apiFetch(`/api/session?subject=${encodeURIComponent(targetSub)}&mode=${mode}${runParams}`);
         if (!response.ok) {
             console.error("[Data Grinder] Сбой ответа сессии:", response.status);
@@ -3052,9 +3150,7 @@ if (document.getElementById('action-buttons')) {
 
 async function updateGlobalBadges() {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${currentSubject}`);
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(currentSubject)}`, { ttl: 10000 });
         if (!data || typeof data !== 'object') return;
         window.surveyCompletedToday = data.survey_completed || false;
         window.isExperimentParticipant = !!data.is_experiment_participant;
@@ -10916,14 +11012,19 @@ async function finishLesson() {
 
     setLessonButtons('Сохраняю…', false, null);
     try {
-        const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/complete`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // Прохождение идёт через очередь: при обрыве связи оно сохранится на телефоне и дойдёт само, повтор не задвоится
+        const outcome = await queueRequest(`/api/path/node/${lessonState.nodeId}/complete`,
+            { checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() });
+        if (outcome === 'rejected') throw new Error('rejected');
         lessonState.completed = true;
         lessonFlushEvents();
+        if (outcome === 'queued') {
+            sayLesson('Нет сети. Прогресс сохранён на телефоне и отправится, когда связь вернётся.', 'talk');
+            setLessonButtons('Закрыть', true, null);
+            lessonState.onNext = () => closeLesson();
+            lessonState.onSecondary = null;
+            return;
+        }
     } catch (e) {
         console.error('Не удалось сохранить прохождение урока:', e);
         sayLesson('Прогресс не сохранился. Проверьте связь.', 'confused', 'shake');
@@ -11292,12 +11393,7 @@ function lessonFlushEvents() {
     if (!lessonState || !lessonState.events || !lessonState.events.length) return;
     const events = lessonState.events.splice(0, lessonState.events.length);
     try {
-        apiFetch(`/api/path/node/${lessonState.nodeId}/lesson-events`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ events }),
-            keepalive: true
-        }).catch(() => {});
+        queueRequest(`/api/path/node/${lessonState.nodeId}/lesson-events`, { events });   // аналитика не мешает уроку, но и не теряется
     } catch (_) { /* аналитика не мешает уроку */ }
 }
 
@@ -11707,13 +11803,9 @@ function pretestLog(choice, correct) {
         confidence: pt.confidence || null,
         time_ms: Math.max(0, Date.now() - pt.startedAt)
     };
-    // Журнал не должен задерживать урок: отправка в фоне, сбой сети не мешает учиться
+    // Журнал не должен задерживать урок и не теряться: запись идёт через очередь (повтор при сбое сети, без дублей)
     try {
-        apiFetch(`/api/path/node/${lessonState.nodeId}/pretest`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        }).catch(e => console.warn('Не удалось записать ответ предтеста:', e));
+        queueRequest(`/api/path/node/${lessonState.nodeId}/pretest`, body);
     } catch (e) {
         console.warn('Не удалось записать ответ предтеста:', e);
     }
@@ -12532,9 +12624,12 @@ function renderStarterExam(exam) {
         const t = exam.tickets || {};
         const d = exam.days_left;
         const ready = exam.readiness ? ` · готовность ${exam.readiness.percent}%` : '';
+        const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
+            ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
+        const flash = typeof examOnlyChanges === 'function' && examOnlyChanges(exam.subject || activeRunSubject()) ? ' · только ⚡' : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
-            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready} · закреплено ${t.strong || 0} из ${t.ok || 0}`;
+            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
     }
 }
 
@@ -12546,9 +12641,7 @@ async function refreshStarterPriority(subject) {
     if (!el || !text) return;
     el.classList.add('hidden');
     try {
-        const res = await apiFetch('/api/exams/priorities');
-        if (!res.ok) return;
-        const items = (await res.json()).items || [];
+        const items = (await apiGetJson('/api/exams/priorities', { ttl: 30000 })).items || [];
         if (items.length < 2 || items[0].subject === subject) return;
         const top = items[0];
         starterPrioritySubject = top.subject;
@@ -12571,9 +12664,7 @@ const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовит
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
 async function starterDeckState(subject) {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`);
-        if (!res.ok) return null;
-        const d = await res.json();
+        const d = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`, { ttl: 10000 });
         return { total: d.total_cards || 0, newToday: d.new_remaining_today || 0 };
     } catch (_) { return null; }
 }
@@ -12664,9 +12755,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         renderStarterExam(exam);
         refreshStarterPriority(subject);
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
-        const res = await apiFetch(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`);
-        if (!res.ok) return;
-        const step = await res.json();
+        const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };
         if (scope === 'exam' && step.type === 'done') {
             const ex = examDoneView(step);
@@ -13366,7 +13455,7 @@ function setExamButtons(primary, secondary, primaryEnabled = true) {
 }
 
 function showExamSection(name) {
-    ['setup', 'review', 'sim'].forEach(v => {
+    ['setup', 'review', 'sim', 'ticket'].forEach(v => {
         const el = document.getElementById(`exam-${v}`);
         if (el) el.classList.toggle('hidden', v !== name);
     });
@@ -13376,12 +13465,28 @@ function showExamSection(name) {
 window.loadExamOverview = async function(subject) {
     if (!subject || subject === 'all') return { active: false };
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(subject)}`);
-        if (!res.ok) return { active: false };
-        return await res.json();
+        // Короткая память: стартовый экран, окно экзамена и итоги шагов спрашивают одно и то же; при обрыве связи
+        // остаётся последнее известное состояние (а не «экзамена нет»)
+        const data = await apiGetJson(`/api/exam/${encodeURIComponent(subject)}`, { ttl: 20000 });
+        examDeckNote(subject, data);
+        return data;
     } catch (_) {
         return { active: false };
     }
+};
+
+// Что известно о колоде предмета: нужен фильтру «только ⚡» в карточках и симуляторе
+window.examDeckState = { subject: '', flash: 0 };
+function examDeckNote(subject, data) {
+    window.examDeckState = { subject, flash: data && data.deck ? (data.deck.flash_tickets || 0) : 0 };
+}
+
+// Фильтр «только ⚡ изменения»: хранится на телефоне; действует, только если у предмета есть колода с изменениями
+window.examOnlyChanges = function(subject) {
+    let on = false;
+    try { on = localStorage.getItem('dg_only_changes') === '1'; } catch (_) {}
+    const st = window.examDeckState || {};
+    return on && st.flash > 0 && (!subject || st.subject === subject);
 };
 
 window.openExamModal = async function() {
@@ -13572,6 +13677,7 @@ function showExamReview(data) {
     setExamCat(t.missing ? 'think' : 'happy', say);
 
     renderExamReadiness(data);
+    renderExamDeck(data);
     renderExamEmergency(data);
     const simBtn = document.getElementById('exam-sim-btn');
     if (simBtn) simBtn.classList.toggle('hidden', data.phase === 'past' || !(data.tickets && data.tickets.ok));
@@ -13579,6 +13685,143 @@ function showExamReview(data) {
     renderExamList(data.items || []);
     setExamButtons(data.phase === 'past' ? 'Закрыть' : 'Начать подготовку', 'Выключить режим', true);
 }
+
+// --- Готовая колода: план на сегодня, «только ⚡», что изменилось ---
+function examRanges(nums) {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const parts = [];
+    for (let i = 0; i < sorted.length; i++) {
+        let j = i;
+        while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+        parts.push(j - i >= 1 ? `${sorted[i]}–${sorted[j]}` : String(sorted[i]));
+        i = j;
+    }
+    return parts.join(', ');
+}
+window.examRanges = examRanges;
+
+function examFlashOn() {
+    return typeof examOnlyChanges === 'function' && examOnlyChanges(examUi.subject);
+}
+
+function renderExamDeck(data) {
+    const deck = data.deck;
+    const planBox = document.getElementById('exam-deck');
+    const flashBox = document.getElementById('exam-flash');
+    if (planBox) planBox.classList.toggle('hidden', !deck || data.phase === 'past' || !(deck.today_tickets || []).length);
+    if (flashBox) flashBox.classList.toggle('hidden', !deck || !deck.flash_tickets);
+    if (!deck) return;
+    const byN = new Map((data.items || []).map(i => [i.n, i]));
+
+    const day = document.getElementById('exam-deck-day');
+    if (day) day.textContent = deck.day && deck.days ? `день ${deck.day} из ${deck.days}` : '';
+    const todo = document.getElementById('exam-deck-todo');
+    if (todo) todo.textContent = deck.todo || '';
+    const chips = document.getElementById('exam-deck-today');
+    if (chips) {
+        chips.replaceChildren();
+        (deck.today_tickets || []).forEach(n => {
+            const item = byN.get(n);
+            if (!item) return;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'exam-chip' + (item.flash ? ' flash' : '');
+            b.textContent = item.flash ? `${n} ⚡` : String(n);
+            b.setAttribute('aria-label', `Билет ${n}`);
+            b.onclick = () => examOpenTicket(item.id);
+            chips.appendChild(b);
+        });
+    }
+
+    const toggle = document.getElementById('exam-flash-toggle');
+    if (toggle) toggle.checked = examFlashOn();
+    const note = document.getElementById('exam-flash-note');
+    if (note) {
+        const r = data.readiness || {};
+        note.textContent = `Билетов с изменениями: ${deck.flash_tickets}. Готовность по ним: ${r.flash_percent || 0}%. `
+            + 'Фильтр действует на карточки, симулятор и список билетов.';
+    }
+    const box = document.getElementById('exam-changes');
+    if (box) {
+        box.replaceChildren();
+        const ticketsBy = new Map();
+        (data.items || []).forEach(i => (i.changes || []).forEach(id => {
+            if (!ticketsBy.has(id)) ticketsBy.set(id, []);
+            ticketsBy.get(id).push(i.n);
+        }));
+        (deck.changes || []).forEach(ch => {
+            const el = document.createElement('div');
+            el.className = 'exam-change';
+            const title = document.createElement('b');
+            title.textContent = '⚡ ' + ch.what;
+            const before = document.createElement('div');
+            before.className = 'before';
+            before.textContent = 'Раньше: ' + ch.before;
+            const now = document.createElement('div');
+            now.textContent = 'Теперь: ' + ch.now;
+            el.append(title, before, now);
+            const ns = ticketsBy.get(ch.id);
+            if (ns && ns.length) {
+                const t = document.createElement('div');
+                t.className = 'exam-note';
+                t.textContent = `Билеты: ${examRanges(ns)}`;
+                el.appendChild(t);
+            }
+            box.appendChild(el);
+        });
+    }
+}
+
+window.examToggleFlash = function(on) {
+    try { localStorage.setItem('dg_only_changes', on ? '1' : '0'); } catch (_) {}
+    triggerHaptic('light');
+    if (examUi.data) {
+        renderExamList(examUi.data.items || []);
+        if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
+    }
+};
+
+// --- Билет по пунктам ---
+async function examOpenTicket(id) {
+    let d;
+    try {
+        d = await apiGetJson(`/api/exam/ticket/${id}`, { ttl: 60000 });
+    } catch (_) {
+        alert('Нет связи: билет откроется, когда сеть вернётся.');
+        return;
+    }
+    examUi.view = 'ticket';
+    showExamSection('ticket');
+    document.getElementById('exam-ticket-title').textContent = `Билет ${d.n}. ${d.question}`;
+    document.getElementById('exam-ticket-nodes').textContent = d.nodes && d.nodes.length ? `Тема: ${d.nodes.join(', ')}` : '';
+    const ol = document.getElementById('exam-ticket-points');
+    ol.replaceChildren();
+    (d.points || []).forEach(p => {
+        const li = document.createElement('li');
+        li.textContent = p.text;
+        ol.appendChild(li);
+    });
+    const box = document.getElementById('exam-ticket-changes');
+    box.replaceChildren();
+    (d.changes || []).forEach(ch => {
+        const el = document.createElement('div');
+        el.className = 'exam-change';
+        const title = document.createElement('b');
+        title.textContent = '⚡ ' + ch.what;
+        const before = document.createElement('div');
+        before.className = 'before';
+        before.textContent = 'Раньше: ' + ch.before;
+        const now = document.createElement('div');
+        now.textContent = 'Теперь: ' + ch.now;
+        el.append(title, before, now);
+        box.appendChild(el);
+    });
+    setExamCat(d.flash ? 'think' : 'talk', d.flash
+        ? 'В этом билете есть изменения: скажите на ответе, что раньше было иначе.'
+        : 'Ответ по пунктам: понятие, состав и структура, компетенция, изменения.');
+    setExamButtons('К плану', null, true);
+}
+window.examOpenTicket = examOpenTicket;
 
 // --- Готовность и прогноз ---
 function renderExamReadiness(data) {
@@ -13707,12 +13950,12 @@ window.examSimStart = async function() {
     clearInterval(examSim.timer);
     let draw;
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}`);
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}${examFlashOn() ? '&only_changes=true' : ''}`);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) { alert(body.detail || 'Билет не вытянулся.'); return; }
         draw = body;
     } catch (_) {
-        alert('Нет связи с сервером.');
+        alert('Нет сети. Симулятор откроется, когда связь вернётся.');
         return;
     }
     examUi.view = 'sim';
@@ -13911,10 +14154,15 @@ function renderExamList(items) {
     const list = document.getElementById('exam-list');
     if (!list) return;
     list.replaceChildren();
-    items.forEach(item => {
+    const only = examFlashOn();
+    items.filter(item => !only || item.flash).forEach(item => {
         const st = EXAM_TICKET_STATE[ticketState(item)];
         const li = document.createElement('li');
-        li.className = 'exam-item';
+        li.className = 'exam-item' + (item.today ? ' today' : '');
+        li.tabIndex = 0;
+        li.setAttribute('role', 'button');
+        li.onclick = () => examOpenTicket(item.id);
+        li.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); examOpenTicket(item.id); } };
         const icon = document.createElement('span');
         icon.className = `material-symbols-outlined exam-item-icon ${st.cls}`;
         icon.textContent = st.icon;
@@ -13924,6 +14172,12 @@ function renderExamList(items) {
         const q = document.createElement('span');
         q.className = 'exam-item-q';
         q.textContent = `${item.n}. ${item.question}`;
+        if (item.flash) {
+            const mark = document.createElement('span');
+            mark.className = 'exam-flash-mark';
+            mark.textContent = '⚡';
+            q.appendChild(mark);
+        }
         const meta = document.createElement('span');
         meta.className = 'exam-item-meta';
         meta.textContent = item.nodes && item.nodes.length ? `${st.label} · ${item.nodes.join(', ')}` : st.label;
@@ -13935,6 +14189,7 @@ function renderExamList(items) {
 
 // --- Кнопки ---
 window.examPrimary = function() {
+    if (examUi.view === 'ticket') return examBackToReview();
     if (examUi.view === 'sim') return examSim.submitted ? window.examSimStart() : examSimSubmit();
     if (examUi.view === 'setup') return submitExamPlan();
     if (examUi.view === 'failed') return retryExamPlan();
@@ -13945,6 +14200,11 @@ window.examPrimary = function() {
         if (!past) window.pathRun.start(subject, { scope: 'exam' });
     }
 };
+
+function examBackToReview() {
+    if (examUi.data) renderExam(examUi.data);
+    else loadExamOverview(examUi.subject).then(renderExam);
+}
 
 window.examSecondary = async function() {
     if (examUi.view === 'sim') return examSimClose();
@@ -14002,15 +14262,35 @@ function renderReadyDeck(d) {
     ]);
 }
 
+// После обрыва связи: есть ли уже готовый план этой колоды (тогда предмет возвращается, иначе пусто)
+async function readyDeckAlreadyLoaded(d) {
+    if (!d.subject) return '';
+    try {
+        const plan = await apiGetJson(`/api/exam/${encodeURIComponent(d.subject)}`, { ttl: 0, stale: false });
+        return plan && plan.active && plan.status === 'ready' ? d.subject.toLowerCase() : '';
+    } catch (_) { return ''; }
+}
+
 async function importReadyDeck(d, examDate, btn, replace = false) {
     btn.disabled = true;
     const label = btn.textContent;
     btn.textContent = 'Загружаю…';
     try {
-        const res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ exam_date: examDate || null, replace }),
-        });
+        // Загрузка колоды дольше обычного запроса (сотни карточек): ждём до минуты
+        const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ exam_date: examDate || null, replace }) };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(60000);
+        let res;
+        try {
+            res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, opts);
+        } catch (netErr) {
+            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене и обнулит прогресс)
+            const loaded = await readyDeckAlreadyLoaded(d);
+            if (!loaded) throw netErr;
+            showToast('Колода уже загружена. Нажмите «Начать».', 'success');
+            if (typeof openReadySubject === 'function') await openReadySubject(loaded);
+            return;
+        }
         const data = await res.json().catch(() => ({}));
         if (res.status === 409 && !replace) {
             if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по её карточкам обнулится.')) {
@@ -14021,8 +14301,11 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
             return;
         }
         if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
-        showToast(`Готово: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Начните с вводного урока.`, 'success');
-        if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        if (typeof apiInvalidate === 'function') apiInvalidate();
+        showToast(`Колода загружена: ${data.nodes} тем, ${data.cards} карточек, ${data.tickets} билетов. Нажмите «Начать».`, 'success');
+        // Сразу на стартовый экран предмета: дальше одна кнопка «Начать» ведёт по плану (урок, карточки, билеты)
+        if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
+        else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
         if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
     } catch (e) {
         showToast(e.message || 'Не удалось загрузить колоду. Проверьте связь.', 'error');

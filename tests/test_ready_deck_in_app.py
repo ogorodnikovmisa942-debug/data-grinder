@@ -247,3 +247,28 @@ def test_retried_card_answer_is_not_counted_twice(imported):
         assert client.post("/api/answer", json=body, headers=h).json() == {"status": "success"}
         assert client.post("/api/answer", json=body, headers=h).json()["duplicate"] is True
     assert _count(ReviewLog, ReviewLog.card_id == card_id) == 1
+
+
+# --- Аварийный режим не пугает при посильном плане колоды ---------------------------------------------------------
+
+def test_emergency_not_needed_for_deck_plan_that_fits_the_days(imported):
+    with TestClient(__import__("main").app) as client:
+        data = client.get(f"/api/exam/{SUBJECT}", headers=_api(client)).json()
+    assert data["emergency"]["needed"] is False       # 7 дней, колода рассчитана на до 9 билетов в день
+
+
+def test_emergency_needed_when_deck_is_squeezed_into_three_days(deck):
+    asyncio.run(_cleanup())
+
+    async def load():
+        async with AsyncSessionLocal() as db:
+            await import_deck(db, USER, deck, exam_date=date.today() + timedelta(days=3))
+    asyncio.run(load())
+    try:
+        with TestClient(__import__("main").app) as client:
+            data = client.get(f"/api/exam/{SUBJECT}", headers=_api(client)).json()
+        assert data["emergency"]["needed"] is True
+        # три дня: дни плана колоды объединены, ни один билет не потерян
+        assert data["deck"]["days"] == 3 and data["deck"]["today_tickets"]
+    finally:
+        asyncio.run(_cleanup())
