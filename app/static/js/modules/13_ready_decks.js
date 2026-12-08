@@ -99,7 +99,7 @@ function renderDeckPreview(file, p, box) {
     box.innerHTML = '';
     const lines = [`${p.title}: ${deckTopics(p.topics)}, ${deckCards(p.cards)}`];
     if (p.cards_with_options < p.cards) lines.push('Без вариантов ответа карточки пойдут в режиме «показать ответ и оценить себя».');
-    if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, прогресс по карточкам обнулится.');
+    if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, а прогресс по совпадающим карточкам и пройденным урокам сохранится.');
     box.appendChild(oqEl('div', { class: 'text-[11px] text-neutral-900 dark:text-neutral-100 whitespace-pre-line', text: lines.join('\n') }));
     (p.first_cards || []).forEach(c => box.appendChild(oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${c.q} → ${c.a}` })));
     if (p.problems_total) {
@@ -185,7 +185,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         try {
             res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, opts);
         } catch (netErr) {
-            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене и обнулит прогресс)
+            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене)
             const loaded = await readyDeckAlreadyLoaded(d);
             if (!loaded) throw netErr;
             showToast('Колода уже загружена. Нажмите «Начать».', 'success');
@@ -194,7 +194,7 @@ async function importReadyDeck(d, examDate, btn, replace = false) {
         }
         const data = await res.json().catch(() => ({}));
         if (res.status === 409 && !replace) {
-            if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по её карточкам обнулится.')) {
+            if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по совпадающим карточкам и пройденным урокам сохранится; новые карточки начнутся с нуля, убранные из колоды удалятся.')) {
                 btn.disabled = false;
                 btn.textContent = label;
                 return importReadyDeck(d, examDate, btn, true);

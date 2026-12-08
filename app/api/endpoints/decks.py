@@ -26,7 +26,7 @@ router = APIRouter()
 
 class DeckImportIn(BaseModel):
     exam_date: Optional[date] = None   # пусто — сегодня + срок из колоды
-    replace: bool = False              # колода уже загружена: заменить (прогресс по ней обнулится)
+    replace: bool = False              # колода уже загружена: заменить (прогресс по совпадающим карточкам сохранится)
     with_exam: bool = True
 
 

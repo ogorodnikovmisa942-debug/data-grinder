@@ -242,6 +242,59 @@ def test_import_builds_course_and_exam_plan_without_ai(deck):
     asyncio.run(scenario())
 
 
+def test_reimport_keeps_progress_of_matching_cards(deck):
+    import copy
+    from app.database.models import NodeProgress
+
+    async def scenario():
+        await _cleanup(USER)
+        try:
+            async with AsyncSessionLocal() as db:
+                await import_deck(db, USER, deck, with_exam=False)
+            t0 = deck["topics"][0]
+            keep_text, drop_text = t0["cards"][0]["text"], t0["cards"][1]["text"]
+            async with AsyncSessionLocal() as db:
+                card = (await db.execute(select(Card).where(Card.user_id == USER, Card.text == keep_text))).scalars().first()
+                card.stability, card.difficulty, card.state, card.lapses = 12.5, 6.1, 2, 1
+                card.last_review, card.next_review, card.is_anchored = utc_now(), utc_now() + timedelta(days=12), True
+                card.marks = ["star"]
+                db.add(ReviewLog(card_id=card.id, user_id=USER, rating=3, review_time=utc_now()))
+                node = (await db.execute(select(KnowledgeNode).where(
+                    KnowledgeNode.user_id == USER, KnowledgeNode.name == t0["title"][:120]))).scalar_one()
+                db.add(NodeProgress(user_id=USER, node_id=node.id, lesson_done=True, checkpoint_score=2, lesson_done_at=utc_now()))
+                await db.commit()
+
+            v2 = copy.deepcopy(deck)
+            cards = v2["topics"][0]["cards"]
+            cards[0]["text"] = keep_text.upper().rstrip("?.") + " ?"        # регистр и знаки — та же карточка
+            cards.pop(1)
+            cards.append({**copy.deepcopy(t0["cards"][2]), "text": "Совершенно новый вопрос колоды?"})
+            async with AsyncSessionLocal() as db:
+                res = await import_deck(db, USER, v2, replace=True, with_exam=False)
+            assert res["carried"]["removed"] >= 1 and res["carried"]["lessons"] == 1
+
+            async with AsyncSessionLocal() as db:
+                kept = (await db.execute(select(Card).where(Card.user_id == USER, Card.text == cards[0]["text"]))).scalar_one()
+                assert (kept.stability, kept.difficulty, kept.state, kept.lapses) == (12.5, 6.1, 2, 1)
+                assert kept.is_anchored and kept.marks == ["star"]
+                assert kept.last_review is not None and kept.next_review > utc_now() + timedelta(days=10)
+                logs = (await db.execute(select(func.count(ReviewLog.id)).where(ReviewLog.card_id == kept.id))).scalar()
+                assert logs == 1
+                fresh = (await db.execute(select(Card).where(Card.user_id == USER, Card.text == "Совершенно новый вопрос колоды?"))).scalar_one()
+                assert fresh.state == 0 and fresh.last_review is None and not fresh.is_anchored
+                gone = (await db.execute(select(func.count(Card.id)).where(Card.user_id == USER, Card.text == drop_text))).scalar()
+                assert gone == 0
+                total = (await db.execute(select(func.count(Card.id)).where(Card.user_id == USER))).scalar()
+                assert total == sum(len(t["cards"]) for t in v2["topics"])
+                done = (await db.execute(select(NodeProgress).join(KnowledgeNode, KnowledgeNode.id == NodeProgress.node_id).where(
+                    NodeProgress.user_id == USER, KnowledgeNode.name == t0["title"][:120]))).scalar_one()
+                assert done.lesson_done and done.checkpoint_score == 2
+        finally:
+            await _cleanup(USER)
+
+    asyncio.run(scenario())
+
+
 def test_reimport_needs_replace_and_keeps_one_active_plan(deck):
     async def scenario():
         await _cleanup(USER)
