@@ -1,9 +1,10 @@
 # app/api/endpoints/admin.py
+import asyncio
 import csv
 import io
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import text, select, update, delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -704,6 +705,32 @@ async def distribute_deck(
         "total_cards_created": total_cards_created,
         "total_cards_updated": total_cards_updated
     }
+
+
+# --- 6.1. ПРОВЕРКА ДОРАБОТОК FSRS: ПРОГНОЗ «ВСПОМНИТ ЛИ» ПРОТИВ ФАКТА (docs/FSRS_BENCHMARK.md) ---
+@router.get("/fsrs-benchmark")
+async def fsrs_benchmark_report(
+    user_id: Optional[str] = Query(None, description="Только этот пользователь; по умолчанию — все"),
+    fit: bool = Query(False, description="Подобрать параметры FSRS-6 по первым 80% времени (дольше)"),
+    format: str = Query("json", regex="^(json|text)$"),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db)
+):
+    """Проигрывает журнал повторений через ваш FSRS и ванильные FSRS-4/4.5/5/6; ничего не меняет в базе."""
+    from app.services.fsrs_benchmark import load_reviews_from_db, run_benchmark, format_report
+
+    reviews = await load_reviews_from_db(db, user_id=user_id)
+    if not reviews:
+        text_msg = "Журнал повторений пуст — сравнивать нечего."
+        if format == "text":
+            return PlainTextResponse(text_msg)
+        return {"status": "empty", "message": text_msg}
+    source = "база приложения" + (f", пользователь {user_id}" if user_id else "")
+    report = await asyncio.to_thread(run_benchmark, reviews, fit=fit, fit_max_evals=200, source=source)
+    table = format_report(report)
+    if format == "text":
+        return PlainTextResponse(table)
+    return {"status": "success", "verdict": report["verdict"], "table": table, "report": report}
 
 
 # --- 7. СТАТУС ИИ (модель одна — deepseek-flash из настроек, смены модели из админки нет) ---

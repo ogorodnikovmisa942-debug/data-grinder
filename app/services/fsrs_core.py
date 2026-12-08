@@ -67,6 +67,37 @@ def calculate_adaptive_retention_factor(review_logs: list) -> float:
     else:
         return 1.0
 
+def predict_retrievability(stability: float, elapsed_days: float) -> float:
+    """
+    Прогноз вероятности вспомнить (R) через elapsed_days дней после последнего повторения при стабильности S.
+    R(t) = 0.9^(t/S): стабильность S по определению — время падения удержания до 90%,
+    поэтому основание всегда 0.9, а не целевой retention пользователя (он влияет только на интервал).
+    Та же формула, что в calculate_intervals; вынесена, чтобы scripts/fsrs_benchmark.py сверял прогноз с ответами.
+    """
+    if stability and stability > 0:
+        return math.exp(math.log(0.9) * elapsed_days / stability)
+    return 0.0
+
+
+def card_retrievability(card, now: datetime) -> float | None:
+    """Прогноз R для карточки на момент now (None — у карточки ещё не было повторений)."""
+    if not getattr(card, "last_review", None):
+        return None
+    elapsed_days = (now - card.last_review).total_seconds() / 86400.0
+    return predict_retrievability(card.stability, elapsed_days)
+
+
+def calculate_latency_penalty(response_time: int, rating: int) -> float:
+    """Коррекция сложности по времени ответа (мс): долгое вспоминание (>15 с) +0.3, мгновенное «Помню» (<2.5 с) −0.2."""
+    if response_time > 15000 and rating in (3, 4):
+        # Долгое мучительное вспоминание (>15с) повышает расчетную сложность
+        return 0.3
+    if 0 < response_time < 2500 and rating == 3:
+        # Мгновенное вспоминание (<2.5с) слегка снижает сложность
+        return -0.2
+    return 0.0
+
+
 def calculate_intervals(
     card, 
     rating: int, 
@@ -90,13 +121,7 @@ def calculate_intervals(
         elapsed_days = (now - card.last_review).total_seconds() / 86400.0
 
     # Коррекция сложности на основе когнитивной задержки (response_time)
-    latency_penalty = 0.0
-    if response_time > 15000 and rating in (3, 4):
-        # Долгое мучительное вспоминание (>15с) повышает расчетную сложность
-        latency_penalty = 0.3
-    elif 0 < response_time < 2500 and rating == 3:
-        # Мгновенное вспоминание (<2.5с) слегка снижает сложность
-        latency_penalty = -0.2
+    latency_penalty = calculate_latency_penalty(response_time, rating)
 
     safe_retention = max(0.70, min(0.98, target_retention))
 
@@ -147,12 +172,7 @@ def calculate_intervals(
 
     # 3. Основной цикл повторения (Review)
     elif card.state == 2:
-        if card.stability > 0:
-            # R(t) = 0.9^(t/S): стабильность S по определению — время падения удержания до 90%,
-            # поэтому основание всегда 0.9, а не целевой retention пользователя (он влияет только на интервал)
-            retrievability = math.exp(math.log(0.9) * elapsed_days / card.stability)
-        else:
-            retrievability = 0.0
+        retrievability = predict_retrievability(card.stability, elapsed_days)
 
         new_difficulty = card.difficulty - W[6] * (rating - 3) + latency_penalty
         new_difficulty = W[7] * (W[4]) + (1 - W[7]) * new_difficulty
