@@ -23,9 +23,18 @@ from app.services.marks import MARKS, parse_marks
 from app.services.text_extract import ExtractError, MAX_EXTRACT_BYTES, extract_text
 from app.services.graph_service import resolve_subject_alias
 from app.services.knowledge_path import normalize_subject
+from app.services.deck_import import DeckAlreadyImported, DeckError, deck_fingerprint, import_deck
+from app.services.question_deck import build_question_deck, deck_id_for
 from app.services.quota import allows_rematch, enforce_exam_budget, enforce_exam_plan
 
 router = APIRouter()
+
+
+QUESTIONS_FORMAT_HINT = (
+    "Для экзамена или зачёта нужен материал: загрузите конспект или учебник либо вставьте вопросы вместе с ответами: вопрос, строкой ниже ответ "
+    "(пункты «- тезис» или обычный текст), между вопросами пустая строка. Например:\n"
+    "Что такое суверенитет?\nВерховенство власти внутри страны и независимость вовне.\n\nФункции государства\n- внутренние\n- внешние"
+)
 
 
 class ExamPlanIn(BaseModel):
@@ -44,6 +53,23 @@ class TicketAnswerIn(BaseModel):
 
 def _subject(subject: str) -> str:
     return normalize_subject(resolve_subject_alias(subject.strip().lower()) or subject)
+
+
+async def _has_graph(db: AsyncSession, user_id: str, subject: str) -> int:
+    return (await db.execute(
+        select(func.count(KnowledgeNode.id)).where(KnowledgeNode.user_id == user_id, KnowledgeNode.subject == subject)
+    )).scalar() or 0
+
+
+def _questions_fingerprint(subject: str) -> str:
+    return deck_fingerprint({"deck_id": deck_id_for(subject)})
+
+
+async def _only_question_deck(db: AsyncSession, user_id: str, subject: str, subject_deck_fp: str) -> bool:
+    """В предмете один материал — прежняя колода вопросов этого плана: её можно собрать заново без книги."""
+    from app.database.models import Source
+    hashes = (await db.execute(select(Source.text_hash).where(Source.user_id == user_id, Source.subject == subject))).scalars().all()
+    return bool(hashes) and all(h == subject_deck_fp for h in hashes)
 
 
 @router.get("/exams/priorities")
@@ -74,11 +100,17 @@ async def get_exam(subject: str, current_user: str = Depends(get_current_user_id
 
 
 @router.post("/exam/{subject}/preview")
-async def preview_exam(subject: str, payload: TicketsTextIn, current_user: str = Depends(get_current_user_id)):
-    """Сколько билетов распознано — до запуска разбора (без ИИ)."""
-    items = parse_ticket_list(payload.text)
-    return {"count": len(items), "with_answers": sum(1 for it in items if it["answer"]),
-            "sample": [it["question"] for it in items[:3]]}
+async def preview_exam(subject: str, payload: TicketsTextIn, current_user: str = Depends(get_current_user_id),
+                       db: AsyncSession = Depends(get_db)):
+    """Сколько билетов распознано — до запуска разбора (без ИИ) и нужна ли книга: без неё работают только вопросы с ответами."""
+    subject = _subject(subject)
+    has_graph = await _has_graph(db, current_user, subject)
+    free_text = not has_graph or await _only_question_deck(db, current_user, subject, _questions_fingerprint(subject))
+    items = parse_ticket_list(payload.text, allow_free_text=free_text)
+    with_answers = sum(1 for it in items if it["answer"])
+    return {"count": len(items), "with_answers": with_answers, "sample": [it["question"] for it in items[:3]],
+            "has_graph": has_graph, "needs_book": not has_graph and not with_answers,
+            "without_book": free_text and with_answers > 0}
 
 
 @router.post("/exam/{subject}")
@@ -90,27 +122,40 @@ async def create_exam(
     current_user: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    """Новый план: билеты сохраняются сразу, сопоставление с графом идёт в фоне (статус matching → ready)."""
+    """Новый план. Есть книга (граф тем): билеты сохраняются сразу, сопоставление с графом идёт в фоне (matching → ready).
+    Книги нет, но у вопросов есть ответы: из ответов собирается колода (темы, тезисы, карточки), план готов сразу, без ИИ."""
     await check_experiment_lock(current_user, db)
     subject = _subject(subject)
-    has_path = (await db.execute(
-        select(func.count(KnowledgeNode.id)).where(KnowledgeNode.user_id == current_user, KnowledgeNode.subject == subject)
-    )).scalar() or 0
-    if not has_path:
-        raise HTTPException(status_code=400, detail="У предмета нет графа тем: сначала загрузите книгу.")
+    has_path = await _has_graph(db, current_user, subject)
     today = local_now(await get_user_timezone(db, current_user)).date()
     if payload.exam_date < today:
         raise HTTPException(status_code=400, detail="Дата экзамена уже прошла.")
     if payload.exam_date > today + timedelta(days=365):
         raise HTTPException(status_code=400, detail="Дата экзамена дальше чем через год.")
-    items = parse_ticket_list(payload.text)
+    question_only = bool(has_path) and await _only_question_deck(db, current_user, subject, _questions_fingerprint(subject))
+    items = parse_ticket_list(payload.text, allow_free_text=not has_path or question_only)
     if len(items) < MIN_TICKETS:
         raise HTTPException(status_code=400, detail="Не нашёл ни одного билета. Пишите по билету на строку.")
+    items = items[:MAX_TICKETS]
+    title = (payload.title or "").strip() or "Билеты"
+    by_answers = any(it["answer"] for it in items) and (not has_path or question_only)
+    if by_answers:
+        await enforce_exam_plan(db, current_user, subject)
+        deck = build_question_deck(subject, items, title=title)
+        try:
+            res = await import_deck(db, current_user, deck, exam_date=payload.exam_date, replace=bool(has_path),
+                                    with_exam=True)
+        except (DeckAlreadyImported, DeckError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"id": res["plan_id"], "status": "ready", "tickets": res["tickets"], "by_questions": True,
+                "missing": res.get("missing", 0), "cards": res["cards"]}
+    if not has_path:
+        raise HTTPException(status_code=400, detail=QUESTIONS_FORMAT_HINT)
     await enforce_exam_plan(db, current_user, subject)
     await enforce_exam_budget(db, current_user)
-    plan = await create_plan(db, current_user, subject, payload.title, payload.exam_date, items[:MAX_TICKETS])
+    plan = await create_plan(db, current_user, subject, title, payload.exam_date, items)
     start_matching(plan.id)
-    return {"id": plan.id, "status": plan.status, "tickets": len(items)}
+    return {"id": plan.id, "status": plan.status, "tickets": len(items), "by_questions": False}
 
 
 class ExamDateIn(BaseModel):

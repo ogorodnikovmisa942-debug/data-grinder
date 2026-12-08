@@ -933,7 +933,6 @@ html, body {
 .starter-more { display: flex; gap: 8px; }
 /* Первый запуск: только кот и одна кнопка «Загрузить материал». Ручные режимы и билеты появятся, когда будет что учить */
 .starter-welcome .starter-more,
-.starter-welcome #starter-exam,
 .starter-welcome #starter-priority { display: none; }
 .starter-tile {
     position: relative; flex: 1 1 0; min-width: 0;

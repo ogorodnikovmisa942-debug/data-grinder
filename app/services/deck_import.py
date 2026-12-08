@@ -143,7 +143,7 @@ def topic_lesson(t: dict) -> dict:
     """Урок темы без ИИ: экран «о чём билет» и по экрану на тезис эталонного ответа; претест — вопросом урока
     (приложение задаёт первый вопрос до урока как «угадай» и повторяет в конце)."""
     if t.get("outline"):
-        intro = f"Билет {t['n']}. {t['title']}. {t.get('summary') or ''}"
+        intro = f"{t.get('label') or 'Билет'} {t['n']}. {t['title']}. {t.get('summary') or ''}"
     else:   # своя колода без тезисов: короткий экран-заглушка вместо урока
         intro = f"Тема «{t['title']}». {t.get('summary') or ''} Карточек в теме: {len(t.get('cards') or [])}."
     screens = [{"say": intro.strip(), "emo": "talk", "focus": []}]
@@ -189,7 +189,7 @@ def deck_to_path_result(deck: dict) -> dict:
     nodes = [{
         "key": t["key"], "name": t["title"][:120], "tier": 0 if t.get("section") == first_section else 1,
         "parent": None, "prereqs": [], "order": i, "summary": t.get("summary") or "",
-        "src": f"Билет {t['n']}" if "n" in t else "", "kind": "core",
+        "src": f"{t.get('label') or 'Билет'} {t['n']}" if "n" in t else "", "kind": "core",
     } for i, t in enumerate(topics, 1)]
     edges = [{"from": key_by_n[e["from"]], "to": key_by_n[e["to"]], "relation": e.get("relation") or "depends_on",
               "label": (e.get("label") or "")[:60]}
@@ -247,12 +247,15 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
             days = int((deck.get("exam") or {}).get("default_days") or 7)
             exam_date = local_now(await get_user_timezone(db, user_id)).date() + timedelta(days=days)
         tickets = [{
-            "n": t.get("n", i), "question": t["title"], "node_ids": [node_by_name[t["title"][:120]]],
+            "n": t.get("n", i), "question": t.get("question") or t["title"], "node_ids": [node_by_name[t["title"][:120]]],
             "points": ticket_points(t), "changes": list(t.get("changes") or []),
         } for i, t in enumerate(deck["topics"], 1) if t.get("outline")]
+        tickets += [{"n": u["n"], "question": u["question"], "node_ids": [], "points": [], "missing": True}
+                    for u in deck.get("unanswered") or []]     # вопросы без ответа: эталон впишет пользователь
         if tickets:     # колода без билетов (своя, из Anki) обходится без плана экзамена
             plan = await create_ready_plan(db, user_id, subject, (deck.get("exam") or {}).get("title") or "Билеты",
                                            exam_date, tickets, deck_meta=deck_meta(deck, {t["n"] for t in tickets}))
-            result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat())
+            result.update(plan_id=plan.id, tickets=len(tickets), exam_date=exam_date.isoformat(),
+                          missing=sum(1 for t in tickets if t.get("missing")))
     await db.commit()
     return result

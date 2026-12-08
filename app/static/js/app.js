@@ -13706,18 +13706,16 @@ window.examSetMark = function(kind, id, mark, on) {
 
 window.openExamModal = async function() {
     const subject = examActiveSubject();
-    if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
-        return;
-    }
-    examUi.subject = subject;
+    // Предмета ещё нет (новый пользователь): окно открывается на настройке, предмет вводится там же
+    examUi.subject = (!subject || subject === 'all') ? '' : subject;
     const modal = document.getElementById('exam-modal');
     if (modal) modal.classList.remove('hidden');
     triggerHaptic('light');
     showExamSection(null);
-    setExamCat('think', 'Секунду, смотрю твои билеты…');
+    if (!examUi.subject) return showExamSetup();
+    setExamCat('think', 'Секунду, смотрю ваши билеты…');
     setExamButtons('…', 'Закрыть', false);
-    renderExam(await loadExamOverview(subject));
+    renderExam(await loadExamOverview(examUi.subject));
 };
 
 window.closeExamModal = function() {
@@ -13753,6 +13751,17 @@ function showExamSetup(error = '') {
         date.min = iso(today);
         if (!date.value) date.value = iso(new Date(today.getTime() + 14 * 86400000));
     }
+    const name = document.getElementById('exam-subject-name');
+    if (name) {
+        name.value = examUi.subject || name.value || '';
+        if (!name._bound) {
+            name._bound = true;
+            name.addEventListener('input', () => {
+                clearTimeout(examUi.previewTimer);
+                examUi.previewTimer = setTimeout(previewExamTickets, 400);
+            });
+        }
+    }
     const text = document.getElementById('exam-text');
     if (text && !text._bound) {
         text._bound = true;
@@ -13762,7 +13771,7 @@ function showExamSetup(error = '') {
         });
     }
     showExamError(error);
-    setExamCat('talk', 'Пришлите список билетов и дату экзамена. Я найду каждый билет в вашей книге, соберу ответ из карточек и разложу билеты и темы по дням.');
+    setExamCat('talk', 'Пришлите список вопросов или билетов и дату экзамена или зачёта. Если в предмете есть книга, я найду каждый вопрос в ней и соберу ответ из карточек. Если книги нет, пишите вопросы вместе с ответами: план и карточки соберу из них.');
     setExamButtons('Разобрать билеты', 'Отмена', !!(text && text.value.trim()));
 }
 
@@ -13773,30 +13782,45 @@ function showExamError(message) {
     el.classList.toggle('hidden', !message);
 }
 
+// Предмет из поля ввода (или текущий); пусто — не выбран
+function examSubjectValue() {
+    const el = document.getElementById('exam-subject-name');
+    const v = el ? el.value.trim().toLowerCase() : '';
+    return v || examUi.subject || '';
+}
+
 async function previewExamTickets() {
     const text = document.getElementById('exam-text');
     const out = document.getElementById('exam-count');
     const value = text ? text.value.trim() : '';
-    setExamButtons('Разобрать билеты', 'Отмена', !!value);
+    const subject = examSubjectValue();
+    setExamButtons('Разобрать билеты', 'Отмена', !!value && !!subject);
     if (!out || !value) return;
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/preview`, {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(subject || 'new')}/preview`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: value })
         });
         if (!res.ok) return;
         const p = await res.json();
-        out.textContent = p.count
-            ? `Вижу ${p.count} ${examPlural(p.count, 'билет', 'билета', 'билетов')}${p.with_answers ? `, у ${p.with_answers} есть твой эталон` : ''}.`
-            : 'Пока не вижу ни одного билета. Пишите по билету на строку.';
-        setExamButtons('Разобрать билеты', 'Отмена', p.count > 0);
+        let note = p.count
+            ? `Вижу ${p.count} ${examPlural(p.count, 'вопрос', 'вопроса', 'вопросов')}${p.with_answers ? `, у ${p.with_answers} есть ваш ответ` : ''}.`
+            : 'Пока не вижу ни одного вопроса. Пишите по вопросу на строку или вопрос и ответ под ним.';
+        if (p.count && p.needs_book) note += ' Книги в этом предмете нет, а ответов под вопросами нет: загрузите конспект или учебник либо впишите ответы под вопросами.';
+        else if (p.count && p.without_book) note += ' Книга не нужна: план и карточки соберу из ваших ответов.';
+        else if (p.count && !p.with_answers) note += ' Ответы соберу из книги предмета.';
+        out.textContent = note;
+        setExamButtons('Разобрать билеты', 'Отмена', p.count > 0 && !p.needs_book && !!subject);
     } catch (_) { /* подсчёт не критичен */ }
 }
 
 async function submitExamPlan() {
     const date = document.getElementById('exam-date');
     const text = document.getElementById('exam-text');
-    if (!date || !date.value) return showExamError('Укажите дату экзамена.');
-    if (!text || !text.value.trim()) return showExamError('Вставьте список билетов.');
+    const subject = examSubjectValue();
+    if (!subject || subject === 'all') return showExamError('Укажите предмет.');
+    examUi.subject = subject;
+    if (!date || !date.value) return showExamError('Укажите дату экзамена или зачёта.');
+    if (!text || !text.value.trim()) return showExamError('Вставьте список вопросов или билетов.');
     setExamButtons('Отправляю…', 'Отмена', false);
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}`, {
@@ -13810,11 +13834,25 @@ async function submitExamPlan() {
         }
         triggerHaptic('success');
         text.value = '';
+        await examSwitchToSubject(examUi.subject);
         renderExam(await loadExamOverview(examUi.subject));
     } catch (_) {
         setExamButtons('Разобрать билеты', 'Отмена', true);
-        showExamError('Нет связи с сервером. Попробуй ещё раз.');
+        showExamError('Нет связи с сервером. Попробуйте ещё раз.');
     }
+}
+
+// Новый предмет появляется в списке и становится текущим
+async function examSwitchToSubject(subject) {
+    if (subject === currentSubject) return;
+    try {
+        if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        const sel = document.getElementById('subject-selector');
+        if (sel && [...sel.options].some(o => o.value === subject)) {
+            sel.value = subject;
+            if (sel.onchange) sel.onchange({ target: sel });
+        }
+    } catch (_) { /* предмет всё равно создан: его видно в списке после обновления */ }
 }
 
 // --- Разбор идёт в фоне ---
@@ -13883,15 +13921,17 @@ function showExamReview(data) {
     if (data.phase === 'past') {
         say = 'Экзамен уже прошёл. Как всё прошло? Режим можно выключить — отвеченные билеты останутся в повторениях.';
     } else if (t.missing) {
-        say = `Нашёл в книге ${t.ok} из ${t.total}. Для ${t.missing} ${examPlural(t.missing, 'билета', 'билетов', 'билетов')} материала в книге нет — впиши свой эталон или пропусти, выдумывать ответ я не буду.`;
+        say = `Нашёл в книге ${t.ok} из ${t.total}. Для ${t.missing} ${examPlural(t.missing, 'билета', 'билетов', 'билетов')} материала в книге нет — впишите свой эталон или пропустите, выдумывать ответ я не буду.`;
     } else {
         const q = data.today ? data.today.quota : 0;
-        const pace = q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, ` : 'Все нужные темы пройдены, ';
         const dk = data.deck || {};
-        const today = dk.today_tickets && dk.today_tickets.length ? ` Сегодня билеты ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
+        // Есть план по дням: называем только билеты сегодняшнего дня, норму «тем в день» не добавляем (два числа расходились бы)
+        const hasDay = !!(dk.today_tickets && dk.today_tickets.length);
+        const lead = hasDay ? 'После' : (q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, после` : 'Все нужные темы пройдены, после');
+        const today = hasDay ? ` Сегодня билеты ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
         say = data.phase === 'drill'
             ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем билеты, начиная с самых шатких.`
-            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${pace}после каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.${today}`;
+            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${lead} каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.${today}`;
     }
     setExamCat(t.missing ? 'think' : 'happy', say);
 
@@ -14141,7 +14181,7 @@ function renderExamReadiness(data) {
     if (num) num.textContent = `${r.percent}%`;
     if (!note) return;
     if (data.phase === 'drill') {
-        note.textContent = 'Идёт прогон билетов: закрепляй самые шаткие, новые темы уже не успеть.';
+        note.textContent = 'Идёт прогон билетов: закрепляйте самые шаткие, новые темы уже не успеть.';
     } else if (r.will_make_it) {
         note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
     } else {
@@ -14177,7 +14217,7 @@ window.examEmergency = async function(action) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         triggerHaptic('medium');
     } catch (_) {
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
         return;
     }
     renderExam(await loadExamOverview(examUi.subject));
@@ -14221,7 +14261,7 @@ window.examLoadFile = async function(event) {
         if (!res.ok) return showExamError(body.detail || 'Не получилось прочитать файл.');
         appendExamText(body.text);
     } catch (_) {
-        showExamError('Нет связи с сервером. Попробуй ещё раз.');
+        showExamError('Нет связи с сервером. Попробуйте ещё раз.');
     }
 };
 
@@ -14233,7 +14273,7 @@ window.examLoadPhoto = async function(event) {
     const note = document.getElementById('exam-count');
     try {
         const text = await window.ocrImagesToText(files, msg => { if (note) note.textContent = msg; });
-        if (!text.trim()) return showExamError('На фото не нашёлся читаемый текст. Сфотографируй список прямо и при хорошем свете.');
+        if (!text.trim()) return showExamError('На фото не нашёлся читаемый текст. Сфотографируйте список прямо и при хорошем свете.');
         appendExamText(text);
     } catch (e) {
         showExamError(`Не получилось распознать фото: ${e.message}`);
@@ -14279,7 +14319,7 @@ window.examSimStart = async function() {
     document.getElementById('exam-sim-result').classList.add('hidden');
     examSimTick();
     examSim.timer = setInterval(examSimTick, 1000);
-    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на билет. Пиши ответ своими словами, потом я сверю его с тезисами из твоей книги.`);
+    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на билет. Пишите ответ своими словами, потом я сверю его с тезисами из вашей книги.`);
     setExamButtons('Сдать ответ', 'Закончить', true);
 };
 
@@ -14309,7 +14349,7 @@ function renderExamSimResult(r) {
     box.replaceChildren();
     const head = document.createElement('p');
     head.className = 'text-sm font-bold';
-    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : 'У этого билета нет тезисов для проверки, сравни ответ с эталоном сам.';
+    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : 'У этого билета нет тезисов для проверки, сравните ответ с эталоном сами.';
     box.appendChild(head);
     const block = (title, items, cls) => {
         if (!items || !items.length) return;

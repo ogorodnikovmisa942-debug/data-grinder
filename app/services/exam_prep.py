@@ -26,6 +26,7 @@ from app.database.models import (
 from app.services.open_answer import points_from_bullets, derive_key_points
 from app.services.marks import MARKS, MARK_FLASH, MARK_STAR, ticket_marks, set_mark
 from app.services.blur_markup import strip_blur_markup
+from app.services.question_deck import is_question_deck
 
 TICKET_ANSWER_TYPE = "exam_ticket"
 MARK_SIGNS = {MARK_FLASH: "изменилось", MARK_STAR: "важно"}
@@ -43,6 +44,7 @@ REMINDER_MAX_DAYS = 60      # напоминаем о приближающемс
 
 _BULLET_OR_ANSWER = re.compile(r"^\s*(?:[-•*–]\s+|ответ\s*[:.)]|a\s*[:.)])", re.IGNORECASE)
 _ANSWER_MARK = re.compile(r"^\s*(?:ответ|a)\s*[:.)]\s*", re.IGNORECASE)
+_NUMBERED_LINE = re.compile(r"^\s*(?:билет\s*(?:№\s*)?\d+|№?\s*\d+\s*[.)])", re.IGNORECASE)
 _TICKET_PREFIX = re.compile(r"^\s*(?:билет\s*(?:№\s*)?\d+\s*[.):-]?\s*|№?\s*\d+\s*[.)]\s*|вопрос\s*[:.)]\s*)", re.IGNORECASE)
 
 
@@ -51,18 +53,30 @@ def ticket_card_filter():
     return or_(Card.answer_type.is_(None), Card.answer_type != TICKET_ANSWER_TYPE)
 
 
-def parse_ticket_list(blob: str) -> list[dict]:
+def _free_text_answers(blocks: list[str]) -> bool:
+    """Блоки «вопрос + ответ обычным текстом» без пунктов и меток: больше одного блока и в большинстве под первой строкой
+    есть текст, не похожий на следующий пронумерованный вопрос."""
+    multi = 0
+    for b in blocks:
+        lines = [l for l in b.split("\n") if l.strip()]
+        if len(lines) > 1 and not _NUMBERED_LINE.match(lines[1]):
+            multi += 1
+    return len(blocks) >= 2 and multi >= 2 and multi * 2 >= len(blocks)
+
+
+def parse_ticket_list(blob: str, allow_free_text: bool = False) -> list[dict]:
     """
     Список билетов. Обычно это строка на билет («1. Понятие государства»), иногда — блоки «вопрос + ответ»,
     разделённые пустой строкой (как в «Своих вопросах»). Блочный формат узнаём по ответу под вопросом:
-    пункты списка или метка «Ответ:».
+    пункты списка или метка «Ответ:». allow_free_text — ещё и ответ обычным текстом без меток (для предмета без книги,
+    где иначе вопросы не с чем сопоставлять); с книгой такой текст остаётся списком вопросов.
     """
     text = (blob or "").replace("\r\n", "\n").strip()
     blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
     has_answers = any(
         len(lines) > 1 and any(_BULLET_OR_ANSWER.match(l) for l in lines[1:])
         for lines in ([l for l in b.split("\n") if l.strip()] for b in blocks)
-    )
+    ) or (allow_free_text and _free_text_answers(blocks))
     if has_answers:
         # Блок: первая строка — билет, остальное — эталон (метки «Вопрос:»/«Ответ:» не обязательны)
         items = []
@@ -135,7 +149,8 @@ async def create_ready_plan(db, user_id: str, subject: str, title: str, exam_dat
                             deck_meta: dict | None = None) -> ExamPlan:
     """План из готовой колоды: билеты уже привязаны к темам и имеют тезисы эталона, поэтому разбор ИИ не нужен и не оплачивается.
     tickets: [{"n": номер билета, "question", "node_ids": [...], "points": [{"text", "variants", "weight"}]}].
-    Номер билета сохраняется как есть (в списке могут быть пропуски, например исключённые вопросы). Коммит — за вызывающим."""
+    Номер билета сохраняется как есть (в списке могут быть пропуски, например исключённые вопросы). Билет с "missing": True
+    создаётся без эталона (status missing): пользователь впишет его сам. Коммит — за вызывающим."""
     await _retire_active_plans(db, user_id, subject)
     plan = ExamPlan(user_id=user_id, subject=subject, title=(title or "Билеты").strip()[:120] or "Билеты",
                     exam_date=exam_date, status="ready", active=True, cost_usd=0.0, deck_meta=deck_meta or None)
@@ -143,10 +158,14 @@ async def create_ready_plan(db, user_id: str, subject: str, title: str, exam_dat
     await db.flush()
     phrase_id = await _plan_phrase_id(db, plan)
     for it in tickets:
+        missing = bool(it.get("missing"))
         ticket = ExamTicket(plan_id=plan.id, user_id=user_id, order_idx=int(it["n"]), question=it["question"][:500],
-                            node_ids=list(it.get("node_ids") or []), status="ok", changes=list(it.get("changes") or []) or None)
+                            node_ids=list(it.get("node_ids") or []), status="missing" if missing else "ok",
+                            changes=list(it.get("changes") or []) or None)
         db.add(ticket)
         await db.flush()
+        if missing:
+            continue
         await _upsert_ticket_card(db, plan, ticket, ticket_fields_from_points(it["points"]), phrase_id)
     return plan
 
@@ -262,7 +281,7 @@ async def run_plan_matching(plan_id: int, only_missing: bool = False, keep_ready
             error = "Лимит расходов на разбор билетов исчерпан (на этот план или на сегодня). Уже разобранные билеты сохранены."
         except Exception as e:  # noqa: BLE001
             print(f"[Exam WARN] план {plan_id}: {e}", flush=True)
-            error = "DeepSeek сейчас не ответил — похоже, перегружен. Попробуй ещё раз через пару минут."
+            error = "DeepSeek сейчас не ответил — похоже, перегружен. Попробуйте ещё раз через пару минут."
 
     closed = 0
     async with AsyncSessionLocal() as db:
@@ -503,6 +522,7 @@ async def exam_overview(db, user_id: str, subject: str) -> dict:
     base = {
         "active": True, "id": plan.id, "title": plan.title, "status": plan.status, "error": plan.error,
         "exam_date": plan.exam_date.isoformat(), "cost_usd": plan.cost_usd,
+        "by_questions": is_question_deck((plan.deck_meta or {}).get("deck_id")),   # собран из вопросов с ответами, без книги
     }
     if plan.status != "ready":
         tickets = (await db.execute(select(func.count(ExamTicket.id)).where(ExamTicket.plan_id == plan.id))).scalar() or 0
