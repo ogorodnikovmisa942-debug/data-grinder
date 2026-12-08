@@ -15,9 +15,11 @@ from app.database.session import get_db
 from app.services.card_db_sync import check_experiment_lock
 from app.services.exam_prep import (
     MAX_TICKETS, MIN_TICKETS, apply_emergency, create_plan, deactivate_plan, emergency_overview, exam_overview, exam_priorities,
-    get_active_plan, parse_ticket_list, set_ticket_answer, simulator_check, simulator_draw, skip_ticket, start_matching, ticket_detail,
+    add_tickets, change_exam_date, get_active_plan, parse_ticket_list, set_ticket_mark, ticket_detail_marks, set_ticket_answer, simulator_check, simulator_draw, skip_ticket, start_matching, ticket_detail,
     undo_emergency,
 )
+from app.services.client_requests import already_done, commit_once
+from app.services.marks import MARKS, parse_marks
 from app.services.text_extract import ExtractError, MAX_EXTRACT_BYTES, extract_text
 from app.services.graph_service import resolve_subject_alias
 from app.services.knowledge_path import normalize_subject
@@ -111,11 +113,60 @@ async def create_exam(
     return {"id": plan.id, "status": plan.status, "tickets": len(items)}
 
 
+class ExamDateIn(BaseModel):
+    exam_date: date
+
+
+@router.post("/exam/{subject}/date")
+async def set_exam_date(subject: str, payload: ExamDateIn, current_user: str = Depends(get_current_user_id),
+                        db: AsyncSession = Depends(get_db)):
+    """Новая дата экзамена: план по дням пересчитывается."""
+    today = local_now(await get_user_timezone(db, current_user)).date()
+    if payload.exam_date < today:
+        raise HTTPException(status_code=400, detail="Дата экзамена уже прошла.")
+    if payload.exam_date > today + timedelta(days=365):
+        raise HTTPException(status_code=400, detail="Дата экзамена дальше чем через год.")
+    try:
+        plan = await change_exam_date(db, current_user, _subject(subject), payload.exam_date)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="План не найден.")
+    return {"id": plan.id, "exam_date": plan.exam_date.isoformat()}
+
+
+@router.post("/exam/{subject}/tickets")
+@limiter.limit("10/hour")
+async def add_exam_tickets(request: Request, subject: str, payload: TicketsTextIn, current_user: str = Depends(get_current_user_id),
+                           db: AsyncSession = Depends(get_db)):
+    """Добавить билеты в готовый план: ИИ сопоставляет только новые, остальные не трогаются, план по дням пересчитывается."""
+    await check_experiment_lock(current_user, db)
+    items = parse_ticket_list(payload.text)
+    if not items:
+        raise HTTPException(status_code=400, detail="Не нашёл ни одного билета. Пишите по билету на строку.")
+    await enforce_exam_budget(db, current_user)
+    try:
+        plan, added = await add_tickets(db, current_user, _subject(subject), items)
+    except LookupError:
+        raise HTTPException(status_code=409, detail="План не готов.")
+    if added:
+        start_matching(plan.id, keep_ready=True)
+    return {"id": plan.id, "added": added}
+
+
 @router.post("/exam/{subject}/retry")
 @limiter.limit("10/hour")
 async def retry_exam(request: Request, subject: str, current_user: str = Depends(get_current_user_id),
                      db: AsyncSession = Depends(get_db)):
     plan = await get_active_plan(db, current_user, _subject(subject))
+    if plan and plan.status == "ready":
+        # Добавленные билеты не разобрались (сбой или лимит): повторяем только их, план остаётся готовым
+        from app.database.models import ExamTicket
+        pending = (await db.execute(
+            select(func.count(ExamTicket.id)).where(ExamTicket.plan_id == plan.id, ExamTicket.status == "pending")
+        )).scalar() or 0
+        if pending:
+            await enforce_exam_budget(db, current_user)
+            start_matching(plan.id, keep_ready=True)
+            return {"id": plan.id, "status": "ready", "searching": pending}
     if not plan or plan.status != "failed":
         raise HTTPException(status_code=409, detail="Повторять нечего.")
     await enforce_exam_budget(db, current_user)
@@ -170,23 +221,49 @@ async def undo_exam_emergency(subject: str, current_user: str = Depends(get_curr
 
 
 @router.get("/exam/{subject}/simulator/draw")
-async def draw_simulator_ticket(subject: str, exclude: str = "", only_changes: bool = False, current_user: str = Depends(get_current_user_id),
+async def draw_simulator_ticket(subject: str, exclude: str = "", only_changes: bool = False, marks: str = "", current_user: str = Depends(get_current_user_id),
                                 db: AsyncSession = Depends(get_db)):
     """Симулятор: случайный билет из тех, чьи темы уже пройдены, и время на ответ."""
     ids = [int(x) for x in exclude.split(",") if x.strip().isdigit()][:200]
     try:
-        return await simulator_draw(db, current_user, _subject(subject), ids, only_changes=only_changes)
+        return await simulator_draw(db, current_user, _subject(subject), ids, marks=parse_marks(marks, only_changes))
     except LookupError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.get("/exam/ticket/{ticket_id}")
 async def get_ticket(ticket_id: int, current_user: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
-    """Билет по пунктам: тезисы эталона, темы и изменения «⚡» (готовые колоды)."""
+    """Билет по пунктам: тезисы эталона, темы, пометки и изменения «⚡» (готовые колоды)."""
     try:
         return await ticket_detail(db, current_user, ticket_id)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+class TicketMarkIn(BaseModel):
+    mark: str = Field(..., max_length=16)
+    on: bool = True
+    client_id: str | None = Field(None, max_length=64)   # повтор после обрыва связи не записывается дважды
+
+
+@router.post("/exam/ticket/{ticket_id}/mark")
+async def mark_ticket(ticket_id: int, payload: TicketMarkIn, current_user: str = Depends(get_current_user_id),
+                      db: AsyncSession = Depends(get_db)):
+    """Пометка билета «⚡ изменилось» или «★ важно» (включить или снять)."""
+    if payload.mark not in MARKS:
+        raise HTTPException(status_code=400, detail="Неизвестная пометка")
+    if await already_done(db, current_user, payload.client_id):
+        try:
+            return {**await ticket_detail_marks(db, current_user, ticket_id), "duplicate": True}
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Билет не найден")
+    try:
+        res = await set_ticket_mark(db, current_user, ticket_id, payload.mark, payload.on)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Билет не найден")
+    if not await commit_once(db, current_user, payload.client_id, "mark"):
+        return {**res, "duplicate": True}
+    return res
 
 
 class SimulatorAnswerIn(BaseModel):

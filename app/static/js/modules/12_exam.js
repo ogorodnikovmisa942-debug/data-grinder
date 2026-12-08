@@ -49,18 +49,42 @@ window.loadExamOverview = async function(subject) {
     }
 };
 
-// Что известно о колоде предмета: нужен фильтру «только ⚡» в карточках и симуляторе
-window.examDeckState = { subject: '', flash: 0 };
+// Что известно о пометках предмета: нужно фильтру «только отмеченные» в карточках и симуляторе
+window.examDeckState = { subject: '', marks: { flash: 0, star: 0 } };
 function examDeckNote(subject, data) {
-    window.examDeckState = { subject, flash: data && data.deck ? (data.deck.flash_tickets || 0) : 0 };
+    const m = (data && data.marks) || {};
+    window.examDeckState = { subject, marks: { flash: m.flash || 0, star: m.star || 0 } };
 }
 
-// Фильтр «только ⚡ изменения»: хранится на телефоне; действует, только если у предмета есть колода с изменениями
-window.examOnlyChanges = function(subject) {
-    let on = false;
-    try { on = localStorage.getItem('dg_only_changes') === '1'; } catch (_) {}
+const EXAM_MARK_SIGN = { flash: '⚡', star: '★' };
+const EXAM_MARK_TITLE = { flash: '⚡ изменилось', star: '★ важно' };
+
+// Фильтр «только отмеченные»: '', 'flash', 'star' или 'flash,star'. Хранится на телефоне; прежний переключатель «только ⚡» читается как 'flash'
+window.examMarksFilter = function(subject) {
+    let v = '';
+    try {
+        v = localStorage.getItem('dg_marks_filter');
+        if (v === null) v = localStorage.getItem('dg_only_changes') === '1' ? 'flash' : '';
+    } catch (_) {}
     const st = window.examDeckState || {};
-    return on && st.flash > 0 && (!subject || st.subject === subject);
+    if (!v || (subject && st.subject !== subject)) return '';
+    // Если отмеченных нет вовсе, фильтр ничего не покажет: не применяем его
+    return v.split(',').filter(m => EXAM_MARK_SIGN[m] && (st.marks || {})[m] > 0).join(',');
+};
+
+// Прежнее имя: включён ли какой-то фильтр
+window.examOnlyChanges = function(subject) {
+    return !!window.examMarksFilter(subject);
+};
+
+window.examMarksParam = function(subject) {
+    const f = window.examMarksFilter(subject);
+    return f ? `&marks=${encodeURIComponent(f)}` : '';
+};
+
+// Поставить или снять пометку карточки или билета: через очередь с client_id, при обрыве связи уйдёт сама
+window.examSetMark = function(kind, id, mark, on) {
+    return queueRequest(kind === 'ticket' ? `/api/exam/ticket/${id}/mark` : `/api/card/${id}/mark`, { mark, on });
 };
 
 window.openExamModal = async function() {
@@ -121,7 +145,7 @@ function showExamSetup(error = '') {
         });
     }
     showExamError(error);
-    setExamCat('talk', 'Скинь список билетов и дату экзамена. Я найду каждый билет в твоей книге, соберу ответ из карточек и разложу темы по дням — к экзамену успеешь всё.');
+    setExamCat('talk', 'Пришлите список билетов и дату экзамена. Я найду каждый билет в вашей книге, соберу ответ из карточек и разложу билеты и темы по дням.');
     setExamButtons('Разобрать билеты', 'Отмена', !!(text && text.value.trim()));
 }
 
@@ -146,7 +170,7 @@ async function previewExamTickets() {
         const p = await res.json();
         out.textContent = p.count
             ? `Вижу ${p.count} ${examPlural(p.count, 'билет', 'билета', 'билетов')}${p.with_answers ? `, у ${p.with_answers} есть твой эталон` : ''}.`
-            : 'Пока не вижу ни одного билета. Пиши по билету на строку.';
+            : 'Пока не вижу ни одного билета. Пишите по билету на строку.';
         setExamButtons('Разобрать билеты', 'Отмена', p.count > 0);
     } catch (_) { /* подсчёт не критичен */ }
 }
@@ -154,8 +178,8 @@ async function previewExamTickets() {
 async function submitExamPlan() {
     const date = document.getElementById('exam-date');
     const text = document.getElementById('exam-text');
-    if (!date || !date.value) return showExamError('Укажи дату экзамена.');
-    if (!text || !text.value.trim()) return showExamError('Вставь список билетов.');
+    if (!date || !date.value) return showExamError('Укажите дату экзамена.');
+    if (!text || !text.value.trim()) return showExamError('Вставьте список билетов.');
     setExamButtons('Отправляю…', 'Отмена', false);
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}`, {
@@ -181,7 +205,7 @@ function showExamWait(data) {
     examUi.view = 'wait';
     showExamSection(null);
     const n = (data.tickets && data.tickets.total) || 0;
-    setExamCat('think', `Читаю ${n} ${examPlural(n, 'билет', 'билета', 'билетов')} и ищу их в твоей книге. Обычно это меньше минуты — можно закрыть окно, я доделаю сам.`);
+    setExamCat('think', `Читаю ${n} ${examPlural(n, 'билет', 'билета', 'билетов')} и ищу их в вашей книге. Обычно это меньше минуты — можно закрыть окно, я доделаю сам.`);
     setExamButtons('Разбираю…', 'Закрыть', false);
     examUi.pollTimer = setTimeout(async () => {
         if (!examModalOpen()) return;
@@ -233,6 +257,8 @@ function showExamReview(data) {
     set('exam-stat-days', d < 0 ? '—' : d);
     set('exam-stat-ready', `${t.strong || 0}/${t.ok || 0}`);
     set('exam-stat-today', data.today ? `${data.today.lessons}/${data.today.quota}` : '—');
+    const newDate = document.getElementById('exam-new-date');
+    if (newDate) newDate.value = data.exam_date;
     const fill = document.getElementById('exam-progress-fill');
     if (fill) fill.style.width = data.nodes && data.nodes.required ? `${Math.round(100 * data.nodes.done / data.nodes.required)}%` : '0%';
 
@@ -244,14 +270,17 @@ function showExamReview(data) {
     } else {
         const q = data.today ? data.today.quota : 0;
         const pace = q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, ` : 'Все нужные темы пройдены, ';
+        const dk = data.deck || {};
+        const today = dk.today_tickets && dk.today_tickets.length ? ` Сегодня билеты ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
         say = data.phase === 'drill'
             ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем билеты, начиная с самых шатких.`
-            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${pace}после каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.`;
+            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${pace}после каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.${today}`;
     }
     setExamCat(t.missing ? 'think' : 'happy', say);
 
     renderExamReadiness(data);
     renderExamDeck(data);
+    renderExamMarks(data);
     renderExamEmergency(data);
     const simBtn = document.getElementById('exam-sim-btn');
     if (simBtn) simBtn.classList.toggle('hidden', data.phase === 'past' || !(data.tickets && data.tickets.ok));
@@ -274,16 +303,36 @@ function examRanges(nums) {
 }
 window.examRanges = examRanges;
 
-function examFlashOn() {
-    return typeof examOnlyChanges === 'function' && examOnlyChanges(examUi.subject);
+// Фильтр «Только отмеченные»: один выбор на карточки, симулятор и список билетов
+function renderExamMarks(data) {
+    const sel = document.getElementById('exam-marks-filter');
+    const m = data.marks || {};
+    if (sel) {
+        sel.value = window.examMarksFilter(examUi.subject) || '';
+        Array.from(sel.options).forEach(o => {
+            const need = o.value ? o.value.split(',') : [];
+            o.disabled = need.some(k => !(m[k] > 0));
+        });
+    }
+    const note = document.getElementById('exam-flash-note');
+    if (note) {
+        const r = (data.readiness || {}).marks || {};
+        const parts = ['flash', 'star'].filter(k => m[k] > 0)
+            .map(k => `${EXAM_MARK_SIGN[k]} ${m[k]} ${examPlural(m[k], 'билет', 'билета', 'билетов')}, готовность ${r[k] || 0}%`);
+        note.textContent = parts.length
+            ? `${parts.join('; ')}. Фильтр действует на карточки, симулятор и список билетов.`
+            : 'Отмечайте билеты и карточки: ⚡ изменилось, ★ важно. Потом можно заниматься только отмеченным.';
+    }
 }
 
 function renderExamDeck(data) {
     const deck = data.deck;
     const planBox = document.getElementById('exam-deck');
     const flashBox = document.getElementById('exam-flash');
-    if (planBox) planBox.classList.toggle('hidden', !deck || data.phase === 'past' || !(deck.today_tickets || []).length);
-    if (flashBox) flashBox.classList.toggle('hidden', !deck || !deck.flash_tickets);
+    if (planBox) planBox.classList.toggle('hidden', !deck || data.phase === 'past' || !((deck.today_tickets || []).length || deck.todo));
+    if (flashBox) flashBox.classList.remove('hidden');
+    const changesWrap = document.getElementById('exam-changes-wrap');
+    if (changesWrap) changesWrap.classList.toggle('hidden', !(deck && (deck.changes || []).length));
     if (!deck) return;
     const byN = new Map((data.items || []).map(i => [i.n, i]));
 
@@ -299,22 +348,14 @@ function renderExamDeck(data) {
             if (!item) return;
             const b = document.createElement('button');
             b.type = 'button';
-            b.className = 'exam-chip' + (item.flash ? ' flash' : '');
-            b.textContent = item.flash ? `${n} ⚡` : String(n);
+            b.className = 'exam-chip' + ((item.marks || []).length ? ' flash' : '');
+            b.textContent = `${n}${examMarkSigns(item)}`;
             b.setAttribute('aria-label', `Билет ${n}`);
             b.onclick = () => examOpenTicket(item.id);
             chips.appendChild(b);
         });
     }
 
-    const toggle = document.getElementById('exam-flash-toggle');
-    if (toggle) toggle.checked = examFlashOn();
-    const note = document.getElementById('exam-flash-note');
-    if (note) {
-        const r = data.readiness || {};
-        note.textContent = `Билетов с изменениями: ${deck.flash_tickets}. Готовность по ним: ${r.flash_percent || 0}%. `
-            + 'Фильтр действует на карточки, симулятор и список билетов.';
-    }
     const box = document.getElementById('exam-changes');
     if (box) {
         box.replaceChildren();
@@ -346,8 +387,13 @@ function renderExamDeck(data) {
     }
 }
 
-window.examToggleFlash = function(on) {
-    try { localStorage.setItem('dg_only_changes', on ? '1' : '0'); } catch (_) {}
+function examMarkSigns(item) {
+    const m = (item && item.marks) || [];
+    return m.length ? ' ' + m.map(k => EXAM_MARK_SIGN[k] || '').join('') : '';
+}
+
+window.examSetMarksFilter = function(value) {
+    try { localStorage.setItem('dg_marks_filter', value || ''); } catch (_) {}
     triggerHaptic('light');
     if (examUi.data) {
         renderExamList(examUi.data.items || []);
@@ -390,12 +436,82 @@ async function examOpenTicket(id) {
         el.append(title, before, now);
         box.appendChild(el);
     });
+    if (!(d.points || []).length) {
+        const li = document.createElement('li');
+        li.textContent = d.reference || 'Тезисов пока нет: для этого билета нужен эталон (впишите его в списке билетов).';
+        ol.appendChild(li);
+    }
+    renderExamTicketMarks(d);
     setExamCat(d.flash ? 'think' : 'talk', d.flash
         ? 'В этом билете есть изменения: скажите на ответе, что раньше было иначе.'
-        : 'Ответ по пунктам: понятие, состав и структура, компетенция, изменения.');
+        : 'Ответ по пунктам: назовите каждый пункт своими словами. Отметьте билет, если к нему стоит вернуться.');
     setExamButtons('К плану', null, true);
 }
 window.examOpenTicket = examOpenTicket;
+
+function renderExamTicketMarks(d) {
+    const box = document.getElementById('exam-ticket-marks');
+    if (!box) return;
+    box.replaceChildren();
+    ['flash', 'star'].forEach(k => {
+        const has = (d.marks || []).includes(k);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'exam-mark-btn' + (has ? ' on' : '');
+        b.textContent = EXAM_MARK_TITLE[k];
+        b.setAttribute('aria-pressed', has ? 'true' : 'false');
+        b.onclick = () => {
+            const on = !(d.marks || []).includes(k);
+            d.marks = on ? [...(d.marks || []), k] : (d.marks || []).filter(x => x !== k);
+            if (examUi.data) {
+                const item = (examUi.data.items || []).find(i => i.id === d.id);
+                if (item) item.marks = [...d.marks];
+            }
+            triggerHaptic('light');
+            renderExamTicketMarks(d);
+            window.examSetMark('ticket', d.id, k, on);
+        };
+        box.appendChild(b);
+    });
+}
+
+// --- Добавить билеты и сменить дату экзамена ---
+window.examAddTickets = async function() {
+    const area = document.getElementById('exam-add-text');
+    const note = document.getElementById('exam-add-note');
+    const text = area ? area.value.trim() : '';
+    if (!text) return;
+    try {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/tickets`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) { if (note) note.textContent = body.detail || 'Не получилось добавить.'; return; }
+        area.value = '';
+        if (note) note.textContent = body.added ? `Добавлено билетов: ${body.added}. Разбираю их, план по дням пересоберётся.` : 'Все эти билеты уже есть в списке.';
+        const reload = async () => { if (examModalOpen() && examUi.view === 'review') renderExam(await loadExamOverview(examUi.subject)); };
+        setTimeout(reload, 5000);
+        setTimeout(reload, 15000);
+    } catch (_) {
+        if (note) note.textContent = 'Нет связи с сервером. Попробуйте ещё раз.';
+    }
+};
+
+window.examChangeDate = async function() {
+    const input = document.getElementById('exam-new-date');
+    const note = document.getElementById('exam-add-note');
+    if (!input || !input.value) return;
+    try {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/date`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ exam_date: input.value })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) { if (note) note.textContent = body.detail || 'Не получилось сменить дату.'; return; }
+        renderExam(await loadExamOverview(examUi.subject));
+    } catch (_) {
+        if (note) note.textContent = 'Нет связи с сервером. Попробуйте ещё раз.';
+    }
+};
 
 // --- Готовность и прогноз ---
 function renderExamReadiness(data) {
@@ -524,7 +640,7 @@ window.examSimStart = async function() {
     clearInterval(examSim.timer);
     let draw;
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}${examFlashOn() ? '&only_changes=true' : ''}`);
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}${window.examMarksParam(examUi.subject)}`);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) { alert(body.detail || 'Билет не вытянулся.'); return; }
         draw = body;
@@ -728,8 +844,8 @@ function renderExamList(items) {
     const list = document.getElementById('exam-list');
     if (!list) return;
     list.replaceChildren();
-    const only = examFlashOn();
-    items.filter(item => !only || item.flash).forEach(item => {
+    const only = window.examMarksFilter(examUi.subject).split(',').filter(Boolean);
+    items.filter(item => !only.length || only.some(k => (item.marks || []).includes(k))).forEach(item => {
         const st = EXAM_TICKET_STATE[ticketState(item)];
         const li = document.createElement('li');
         li.className = 'exam-item' + (item.today ? ' today' : '');
@@ -746,11 +862,17 @@ function renderExamList(items) {
         const q = document.createElement('span');
         q.className = 'exam-item-q';
         q.textContent = `${item.n}. ${item.question}`;
-        if (item.flash) {
+        (item.marks || []).forEach(k => {
             const mark = document.createElement('span');
-            mark.className = 'exam-flash-mark';
-            mark.textContent = '⚡';
+            mark.className = 'exam-flash-mark' + (k === 'star' ? ' star' : '');
+            mark.textContent = EXAM_MARK_SIGN[k];
             q.appendChild(mark);
+        });
+        if (item.status === 'pending') {
+            const wait = document.createElement('span');
+            wait.className = 'exam-note';
+            wait.textContent = ' · разбираю';
+            q.appendChild(wait);
         }
         const meta = document.createElement('span');
         meta.className = 'exam-item-meta';
