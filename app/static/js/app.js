@@ -13629,6 +13629,23 @@ function examPlural(n, one, few, many) {
     return typeof pathRunPlural === 'function' ? pathRunPlural(n, one, few, many) : many;
 }
 
+// «Билет» для плана по книге и «вопрос» для плана из вопросов с ответами (data.by_questions). form: one | gen | many | pl;
+// с заглавной буквы (One, Gen, Many, Pl) слово тоже с заглавной.
+const EXAM_WORDS = {
+    ticket:   { one: 'билет',  gen: 'билета',  many: 'билетов',  pl: 'билеты' },
+    question: { one: 'вопрос', gen: 'вопроса', many: 'вопросов', pl: 'вопросы' }
+};
+function examWord(data, form) {
+    const d = data === undefined ? examUi.data : data;
+    const key = form.toLowerCase();
+    const w = EXAM_WORDS[d && d.by_questions ? 'question' : 'ticket'][key];
+    return key === form ? w : w[0].toUpperCase() + w.slice(1);
+}
+// «5 билетов» / «1 вопрос»
+function examCount(data, n) {
+    return `${n} ${examPlural(n, examWord(data, 'one'), examWord(data, 'gen'), examWord(data, 'many'))}`;
+}
+
 function examActiveSubject() {
     return typeof getActiveDeckSubject === 'function' ? getActiveDeckSubject() : currentSubject;
 }
@@ -13894,6 +13911,11 @@ const EXAM_TICKET_STATE = {
     postponed: { icon: 'pause_circle', cls: 'exam-st-postponed', label: 'отложен' }
 };
 
+// Подпись состояния: у вопросов без ответа нет «книги», им нужен ответ
+function examStateLabel(st, data) {
+    return st === EXAM_TICKET_STATE.missing && data && data.by_questions ? 'без ответа' : st.label;
+}
+
 function ticketState(t) {
     if (t.status === 'postponed') return 'postponed';
     if (t.status === 'missing') return 'missing';
@@ -13919,7 +13941,9 @@ function showExamReview(data) {
 
     let say;
     if (data.phase === 'past') {
-        say = 'Экзамен уже прошёл. Как всё прошло? Режим можно выключить — отвеченные билеты останутся в повторениях.';
+        say = `Экзамен уже прошёл. Как всё прошло? Режим можно выключить — отвеченные ${examWord(data, 'pl')} останутся в повторениях.`;
+    } else if (t.missing && data.by_questions) {
+        say = `К ${t.missing} ${examPlural(t.missing, 'вопросу', 'вопросам', 'вопросам')} нет ответа — впишите его или пропустите: выдумывать ответ я не буду.`;
     } else if (t.missing) {
         say = `Нашёл в книге ${t.ok} из ${t.total}. Для ${t.missing} ${examPlural(t.missing, 'билета', 'билетов', 'билетов')} материала в книге нет — впишите свой эталон или пропустите, выдумывать ответ я не буду.`;
     } else {
@@ -13928,12 +13952,13 @@ function showExamReview(data) {
         // Есть план по дням: называем только билеты сегодняшнего дня, норму «тем в день» не добавляем (два числа расходились бы)
         const hasDay = !!(dk.today_tickets && dk.today_tickets.length);
         const lead = hasDay ? 'После' : (q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, после` : 'Все нужные темы пройдены, после');
-        const today = hasDay ? ` Сегодня билеты ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
+        const today = hasDay ? ` Сегодня ${examWord(data, 'pl')} ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
         say = data.phase === 'drill'
-            ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем билеты, начиная с самых шатких.`
-            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${lead} каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.${today}`;
+            ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем ${examWord(data, 'pl')}, начиная с самых шатких.`
+            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${lead} каждой темы — её ${examWord(data, 'one')} письменно, последние 2 дня — прогон всех ${examWord(data, 'many')}.${today}`;
     }
     setExamCat(t.missing ? 'think' : 'happy', say);
+    applyExamLabels(data);
 
     renderExamReadiness(data);
     renderExamDeck(data);
@@ -13944,6 +13969,24 @@ function showExamReview(data) {
     renderExamMissing(data.items || []);
     renderExamList(data.items || []);
     setExamButtons(data.phase === 'past' ? 'Закрыть' : 'Начать подготовку', 'Выключить режим', true);
+}
+
+// Подписи плана, которые лежат в разметке: «билеты» или «вопросы», «нет в книге» или «без ответа»
+function applyExamLabels(data) {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const q = !!data.by_questions;
+    set('exam-stat-ready-label', `${examWord(data, 'many')} закреплено`);
+    set('exam-add-summary', `Добавить ${examWord(data, 'pl')} или сменить дату`);
+    set('exam-add-btn', `Добавить ${examWord(data, 'pl')}`);
+    const area = document.getElementById('exam-add-text');
+    if (area) area.placeholder = q ? 'Новые вопросы с ответами: вопрос, под ним ответ; вопросы разделяйте пустой строкой' : 'Новые билеты — по одному на строку';
+    set('exam-sim-btn', `Симулятор: вытянуть ${examWord(data, 'one')}`);
+    set('exam-list-title', `Все ${examWord(data, 'pl')}`);
+    set('exam-missing-title', q ? 'Без ответа' : 'Нет в книге');
+    set('exam-missing-note', q ? 'К этим вопросам нет ответа. Впишите его под вопросом: тезисы и карточки появятся сразу. Или пропустите вопрос.'
+        : 'Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.');
+    const re = document.getElementById('exam-rematch-btn');
+    if (re) re.classList.toggle('hidden', q);
 }
 
 // --- Готовая колода: план на сегодня, «только отмеченные», что изменилось ---
@@ -13978,10 +14021,10 @@ function renderExamMarks(data) {
     if (note) {
         const r = (data.readiness || {}).marks || {};
         const parts = ['flash', 'star'].filter(k => m[k] > 0)
-            .map(k => `${EXAM_MARK_SIGN[k][0].toUpperCase() + EXAM_MARK_SIGN[k].slice(1)}: ${m[k]} ${examPlural(m[k], 'билет', 'билета', 'билетов')}, готовность ${r[k] || 0}%`);
+            .map(k => `${EXAM_MARK_SIGN[k][0].toUpperCase() + EXAM_MARK_SIGN[k].slice(1)}: ${examCount(data, m[k])}, готовность ${r[k] || 0}%`);
         note.textContent = parts.length
-            ? `${parts.join('; ')}. Фильтр действует на карточки, симулятор и список билетов.`
-            : 'Отмечайте билеты и карточки значками «изменилось» и «важно». Потом можно заниматься только отмеченным.';
+            ? `${parts.join('; ')}. Фильтр действует на карточки, симулятор и список ${examWord(data, 'many')}.`
+            : `Отмечайте ${examWord(data, 'pl')} и карточки значками «изменилось» и «важно». Потом можно заниматься только отмеченным.`;
     }
 }
 
@@ -14010,7 +14053,7 @@ function renderExamDeck(data) {
             b.type = 'button';
             b.className = 'exam-chip' + ((item.marks || []).length ? ' flash' : '');
             b.innerHTML = `${n}${examMarkSigns(item)}`;
-            b.setAttribute('aria-label', `Билет ${n}`);
+            b.setAttribute('aria-label', `${examWord(data, 'One')} ${n}`);
             b.onclick = () => examOpenTicket(item.id);
             chips.appendChild(b);
         });
@@ -14039,7 +14082,7 @@ function renderExamDeck(data) {
             if (ns && ns.length) {
                 const t = document.createElement('div');
                 t.className = 'exam-note';
-                t.textContent = `Билеты: ${examRanges(ns)}`;
+                t.textContent = `${examWord(data, 'Pl')}: ${examRanges(ns)}`;
                 el.appendChild(t);
             }
             box.appendChild(el);
@@ -14067,12 +14110,12 @@ async function examOpenTicket(id) {
     try {
         d = await apiGetJson(`/api/exam/ticket/${id}`, { ttl: 60000 });
     } catch (_) {
-        alert('Нет связи: билет откроется, когда сеть вернётся.');
+        alert(`Нет связи: ${examWord(examUi.data, 'one')} откроется, когда сеть вернётся.`);
         return;
     }
     examUi.view = 'ticket';
     showExamSection('ticket');
-    document.getElementById('exam-ticket-title').textContent = `Билет ${d.n}. ${d.question}`;
+    document.getElementById('exam-ticket-title').textContent = `${examWord(examUi.data, 'One')} ${d.n}. ${d.question}`;
     document.getElementById('exam-ticket-nodes').textContent = d.nodes && d.nodes.length ? `Тема: ${d.nodes.join(', ')}` : '';
     const ol = document.getElementById('exam-ticket-points');
     ol.replaceChildren();
@@ -14098,13 +14141,13 @@ async function examOpenTicket(id) {
     });
     if (!(d.points || []).length) {
         const li = document.createElement('li');
-        li.textContent = d.reference || 'Тезисов пока нет: для этого билета нужен эталон (впишите его в списке билетов).';
+        li.textContent = d.reference || (examUi.data && examUi.data.by_questions ? 'Тезисов пока нет: впишите ответ на этот вопрос в разделе «Без ответа».' : 'Тезисов пока нет: для этого билета нужен эталон (впишите его в списке билетов).');
         ol.appendChild(li);
     }
     renderExamTicketMarks(d);
     setExamCat(d.flash ? 'think' : 'talk', d.flash
-        ? 'В этом билете есть изменения: скажите на ответе, что раньше было иначе.'
-        : 'Ответ по пунктам: назовите каждый пункт своими словами. Отметьте билет, если к нему стоит вернуться.');
+        ? `В этом ${examUi.data && examUi.data.by_questions ? 'вопросе' : 'билете'} есть изменения: скажите на ответе, что раньше было иначе.`
+        : `Ответ по пунктам: назовите каждый пункт своими словами. Отметьте ${examWord(examUi.data, 'one')}, если к нему стоит вернуться.`);
     setExamButtons('К плану', null, true);
 }
 window.examOpenTicket = examOpenTicket;
@@ -14144,7 +14187,9 @@ window.examAddTickets = async function() {
         const body = await res.json().catch(() => ({}));
         if (!res.ok) { if (note) note.textContent = body.detail || 'Не получилось добавить.'; return; }
         area.value = '';
-        if (note) note.textContent = body.added ? `Добавлено билетов: ${body.added}. Разбираю их, план по дням пересоберётся.` : 'Все эти билеты уже есть в списке.';
+        const byQ = !!(examUi.data && examUi.data.by_questions);
+        if (note) note.textContent = body.added ? (byQ ? `Добавлено вопросов: ${body.added}. План по дням пересобран.` : `Добавлено билетов: ${body.added}. Разбираю их, план по дням пересоберётся.`) : `Все эти ${examWord(examUi.data, 'pl')} уже есть в списке.`;
+        if (byQ) { renderExam(await loadExamOverview(examUi.subject)); return; }
         const reload = async () => { if (examModalOpen() && examUi.view === 'review') renderExam(await loadExamOverview(examUi.subject)); };
         setTimeout(reload, 5000);
         setTimeout(reload, 15000);
@@ -14181,11 +14226,11 @@ function renderExamReadiness(data) {
     if (num) num.textContent = `${r.percent}%`;
     if (!note) return;
     if (data.phase === 'drill') {
-        note.textContent = 'Идёт прогон билетов: закрепляйте самые шаткие, новые темы уже не успеть.';
+        note.textContent = `Идёт прогон ${examWord(data, 'many')}: закрепляйте самые шаткие, новые темы уже не успеть.`;
     } else if (r.will_make_it) {
-        note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
+        note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${examCount(data, r.tickets_total)} будут закрыты до прогона.`;
     } else {
-        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеете закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
+        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеете закрыть ${r.tickets_closable} из ${r.tickets_total} ${examWord(data, 'many')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
     }
 }
 
@@ -14203,15 +14248,15 @@ function renderExamEmergency(data) {
     const left = data.nodes ? data.nodes.required - data.nodes.done : 0;
     if (text) {
         text.textContent = e.needed && e.postpone > 0
-            ? `Новых тем ${left}, а до прогона успеть можно около ${e.capacity}. Предлагаю отложить ${e.postpone} ${examPlural(e.postpone, 'билет', 'билета', 'билетов')}: остальные закрываются заметно меньшим числом тем.`
-            : `Отложено билетов: ${e.postponed_now}. Они вне плана и вне расчёта готовности; вернуть можно в любой момент.`;
+            ? `Новых тем ${left}, а до прогона успеть можно около ${e.capacity}. Предлагаю отложить ${examCount(data, e.postpone)}: остальные закрываются заметно меньшим числом тем.`
+            : `Отложено ${examWord(data, 'many')}: ${e.postponed_now}. Они вне плана и вне расчёта готовности; вернуть можно в любой момент.`;
     }
     if (apply) apply.classList.toggle('hidden', !(e.needed && e.postpone > 0));
     if (undo) undo.classList.toggle('hidden', !(e.postponed_now > 0));
 }
 
 window.examEmergency = async function(action) {
-    if (action === 'apply' && !confirm('Отложить часть билетов? Их можно вернуть позже, отвеченные остаются в повторениях.')) return;
+    if (action === 'apply' && !confirm(`Отложить часть ${examWord(examUi.data, 'many')}? Их можно вернуть позже, отвеченные остаются в повторениях.`)) return;
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/emergency/${action}`, { method: 'POST' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -14298,7 +14343,7 @@ window.examSimStart = async function() {
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}${window.examMarksParam(examUi.subject)}`);
         const body = await res.json().catch(() => ({}));
-        if (!res.ok) { alert(body.detail || 'Билет не вытянулся.'); return; }
+        if (!res.ok) { alert(body.detail || `Не вытянулся ${examWord(examUi.data, 'one')}.`); return; }
         draw = body;
     } catch (_) {
         alert('Нет сети. Симулятор откроется, когда связь вернётся.');
@@ -14312,14 +14357,14 @@ window.examSimStart = async function() {
     examSim.seen.push(draw.ticket_id);
     if (examSim.seen.length >= draw.pool) examSim.seen = [draw.ticket_id];
     examSim.deadline = Date.now() + draw.seconds * 1000;
-    document.getElementById('exam-sim-question').textContent = `Билет ${draw.n}. ${draw.question}`;
+    document.getElementById('exam-sim-question').textContent = `${examWord(examUi.data, 'One')} ${draw.n}. ${draw.question}`;
     const area = document.getElementById('exam-sim-answer');
     area.value = '';
     area.disabled = false;
     document.getElementById('exam-sim-result').classList.add('hidden');
     examSimTick();
     examSim.timer = setInterval(examSimTick, 1000);
-    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на билет. Пишите ответ своими словами, потом я сверю его с тезисами из вашей книги.`);
+    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на ${examWord(examUi.data, 'one')}. Пишите ответ своими словами, потом я сверю его с тезисами ${examUi.data && examUi.data.by_questions ? 'из вашего ответа' : 'из вашей книги'}.`);
     setExamButtons('Сдать ответ', 'Закончить', true);
 };
 
@@ -14337,7 +14382,7 @@ async function examSimSubmit() {
         area.disabled = true;
         renderExamSimResult(r);
         triggerHaptic(r.percent >= 70 ? 'success' : 'light');
-        setExamButtons('Ещё билет', 'Закончить', true);
+        setExamButtons(`Ещё ${examWord(examUi.data, 'one')}`, 'Закончить', true);
     } catch (e) {
         setExamButtons('Сдать ответ', 'Закончить', true);
         alert(`Не получилось проверить: ${e.message}`);
@@ -14349,7 +14394,7 @@ function renderExamSimResult(r) {
     box.replaceChildren();
     const head = document.createElement('p');
     head.className = 'text-sm font-bold';
-    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : 'У этого билета нет тезисов для проверки, сравните ответ с эталоном сами.';
+    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : `У этого ${examUi.data && examUi.data.by_questions ? 'вопроса' : 'билета'} нет тезисов для проверки, сравните ответ с эталоном сами.`;
     box.appendChild(head);
     const block = (title, items, cls) => {
         if (!items || !items.length) return;
@@ -14512,7 +14557,7 @@ function renderExamList(items) {
         const icon = document.createElement('span');
         icon.className = `material-symbols-outlined exam-item-icon ${st.cls}`;
         icon.textContent = st.icon;
-        icon.title = st.label;
+        icon.title = examStateLabel(st, examUi.data);
         const body = document.createElement('div');
         body.className = 'exam-item-body';
         const q = document.createElement('span');
@@ -14529,7 +14574,8 @@ function renderExamList(items) {
         }
         const meta = document.createElement('span');
         meta.className = 'exam-item-meta';
-        meta.textContent = item.nodes && item.nodes.length ? `${st.label} · ${item.nodes.join(', ')}` : st.label;
+        const stLabel = examStateLabel(st, examUi.data);
+        meta.textContent = item.nodes && item.nodes.length ? `${stLabel} · ${item.nodes.join(', ')}` : stLabel;
         body.append(q, meta);
         li.append(icon, body);
         list.appendChild(li);
@@ -14559,7 +14605,7 @@ window.examSecondary = async function() {
     if (examUi.view === 'sim') return examSimClose();
     if (examUi.view === 'failed') return showExamSetup();
     if (examUi.view === 'review') {
-        if (!confirm('Выключить режим экзамена? Отвеченные билеты останутся в повторениях.')) return;
+        if (!confirm(`Выключить режим экзамена? Отвеченные ${examWord(examUi.data, 'pl')} останутся в повторениях.`)) return;
         try {
             await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/off`, { method: 'POST' });
         } catch (_) { /* закроем всё равно */ }

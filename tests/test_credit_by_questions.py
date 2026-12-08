@@ -165,3 +165,60 @@ def test_resubmitting_the_list_replaces_the_question_deck_without_a_book(clean):
         assert r.status_code == 200 and r.json()["by_questions"] is True and r.json()["tickets"] == 3
         ov = client.get(f"/api/exam/{SUBJECT}", headers=_h()).json()
         assert ov["tickets"]["total"] == 3
+
+
+# --- Добавление вопросов в колоду вопросов -------------------------------------------------------------------------
+
+def _mark_and_age(question_part="суверенитет"):
+    async def go():
+        async with AsyncSessionLocal() as db:
+            cards = (await db.execute(select(Card).where(Card.user_id == USER, Card.subject == SUBJECT))).scalars().all()
+            cards = [c for c in cards if c.answer_type != ep.TICKET_ANSWER_TYPE]
+            card = next(c for c in cards if question_part in c.text.lower() and c.text.endswith("?"))
+            card.stability, card.state = 42.0, 2
+            t = (await db.execute(select(ExamTicket).join(ExamPlan, ExamPlan.id == ExamTicket.plan_id)
+                                  .where(ExamPlan.user_id == USER, ExamPlan.active == True,  # noqa: E712
+                                         ExamTicket.question.ilike(f"%{question_part}%")))).scalars().first()
+            t.marks = ["star"]
+            await db.commit()
+    asyncio.run(go())
+
+
+def _state():
+    async def go():
+        async with AsyncSessionLocal() as db:
+            cards = (await db.execute(select(Card).where(Card.user_id == USER, Card.subject == SUBJECT))).scalars().all()
+            cards = [c for c in cards if c.answer_type != ep.TICKET_ANSWER_TYPE]
+            kept = [c.stability for c in cards if "суверенитет" in c.text.lower() and c.text.endswith("?")]
+            tickets = (await db.execute(select(ExamTicket).join(ExamPlan, ExamPlan.id == ExamTicket.plan_id)
+                                        .where(ExamPlan.user_id == USER, ExamPlan.active == True))).scalars().all()  # noqa: E712
+            return kept, {t.question: t.marks for t in tickets}
+    return asyncio.run(go())
+
+
+def test_adding_questions_keeps_progress_marks_and_adds_tickets_without_ai(clean):
+    more = "Что такое суверенитет?\nДубликат, не добавится.\n\nЧто такое право?\nСистема общеобязательных норм, охраняемых государством.\n\nЧто такое закон?\nАкт высшей юридической силы."
+    with patch("app.services.exam_prep.start_matching", side_effect=AssertionError("ИИ не нужен")), \
+            TestClient(__import__("main").app) as client:
+        assert client.post(f"/api/exam/{SUBJECT}", json=_payload(QA), headers=_h()).status_code == 200
+        _mark_and_age()
+        r = client.post(f"/api/exam/{SUBJECT}/tickets", json={"text": more}, headers=_h())
+        assert r.status_code == 200, r.text
+        assert r.json()["added"] == 2
+        ov = client.get(f"/api/exam/{SUBJECT}", headers=_h()).json()
+        assert ov["by_questions"] is True and ov["tickets"]["total"] == 5
+    kept, marks = _state()
+    assert kept and all(s == 42.0 for s in kept)
+    assert marks["Что такое суверенитет?"] == ["star"]
+    assert "Что такое право?" in marks
+
+
+def test_free_tier_can_extend_and_resubmit_its_own_question_plan(clean, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "QUOTAS_ENABLED", True)
+    with TestClient(__import__("main").app) as client:
+        assert client.post(f"/api/exam/{SUBJECT}", json=_payload(TEXT_FREE), headers=_h()).status_code == 200
+        r = client.post(f"/api/exam/{SUBJECT}/tickets", json={"text": "Что такое право?\nСистема норм, охраняемых государством.\n\nЧто такое закон?\nАкт высшей силы."}, headers=_h())
+        assert r.status_code == 200 and r.json()["added"] == 2
+        r = client.post(f"/api/exam/{SUBJECT}", json=_payload(QA), headers=_h())
+        assert r.status_code == 200, r.text

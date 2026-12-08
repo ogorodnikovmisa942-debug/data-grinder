@@ -146,12 +146,25 @@ async def _retire_active_plans(db, user_id: str, subject: str) -> None:
             p.active = False
 
 
+def _norm_question(q: str | None) -> str:
+    return re.sub(r"[\W_]+", " ", (q or "").lower().replace("ё", "е")).strip()
+
+
+async def _active_ticket_marks(db, user_id: str, subject: str) -> dict[str, list]:
+    rows = (await db.execute(
+        select(ExamTicket.question, ExamTicket.marks).join(ExamPlan, ExamTicket.plan_id == ExamPlan.id)
+        .where(ExamPlan.user_id == user_id, ExamPlan.subject == subject, ExamPlan.active == True)  # noqa: E712
+    )).all()
+    return {_norm_question(q): list(m) for q, m in rows if m}
+
+
 async def create_ready_plan(db, user_id: str, subject: str, title: str, exam_date: date, tickets: list[dict],
                             deck_meta: dict | None = None) -> ExamPlan:
     """План из готовой колоды: билеты уже привязаны к темам и имеют тезисы эталона, поэтому разбор ИИ не нужен и не оплачивается.
     tickets: [{"n": номер билета, "question", "node_ids": [...], "points": [{"text", "variants", "weight"}]}].
     Номер билета сохраняется как есть (в списке могут быть пропуски, например исключённые вопросы). Билет с "missing": True
     создаётся без эталона (status missing): пользователь впишет его сам. Коммит — за вызывающим."""
+    old_marks = await _active_ticket_marks(db, user_id, subject)      # пометки «⚡» и «★» переезжают на билеты с тем же вопросом
     await _retire_active_plans(db, user_id, subject)
     plan = ExamPlan(user_id=user_id, subject=subject, title=(title or "Билеты").strip()[:120] or "Билеты",
                     exam_date=exam_date, status="ready", active=True, cost_usd=0.0, deck_meta=deck_meta or None)
@@ -162,7 +175,8 @@ async def create_ready_plan(db, user_id: str, subject: str, title: str, exam_dat
         missing = bool(it.get("missing"))
         ticket = ExamTicket(plan_id=plan.id, user_id=user_id, order_idx=int(it["n"]), question=it["question"][:500],
                             node_ids=list(it.get("node_ids") or []), status="missing" if missing else "ok",
-                            changes=list(it.get("changes") or []) or None)
+                            changes=list(it.get("changes") or []) or None,
+                            marks=old_marks.get(_norm_question(it["question"])) or None)
         db.add(ticket)
         await db.flush()
         if missing:

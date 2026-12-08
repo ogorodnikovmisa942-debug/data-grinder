@@ -183,7 +183,7 @@ PART D. TASK "INTRO" — the orientation lesson of the whole course
 The task block contains the MAP (without the source) and a line of facts: how many foundations, topics and subtopics the course has.
 Write ONE short orientation lesson told by the mascot. It is NOT a lesson about content: no definitions, no cards, no questions.
 Its job is to remove fear and give the learner a map: how big the discipline is, what parts it has, in what order they will be learned.
-- "screens": 6-7 screens, each "say" at most 40 words, informal "ты", short and lively.
+- "screens": 6-7 screens, each "say" at most 40 words, formal "вы" (never "ты"), short and lively.
   Screen 1 = hook and honest scale: what this discipline is for and how much material it holds (use ONLY the numbers from the facts line).
   Screen 2 = how the course is built: foundations first, then topics, then the details; each next part unlocks when the previous one is learned.
   Screens 3-5 = the topics in learning order: group the tier-1 topics into 2-4 meaningful stages (by their "order" and prereqs), one screen per stage;
@@ -194,7 +194,7 @@ Its job is to remove fear and give the learner a map: how big the discipline is,
 - "check": always an empty list.
 
 INTRO JSON SCHEMA (return exactly this shape, raw JSON, no markdown):
-{"lesson": {"screens": [{"say": "Смотри, что нас ждёт: ...", "emo": "talk", "focus": ["sila"]}], "check": []}}
+{"lesson": {"screens": [{"say": "Смотрите, что нас ждёт: ...", "emo": "talk", "focus": ["sila"]}], "check": []}}
 
 ==================================================
 PART E. TASK "GAPS" — sections of the source that no node of the MAP mentions
@@ -273,7 +273,7 @@ Rhythm of every screen: ONE idea -> an action of the learner -> a short explanat
   At least half of the screens have an action. The facts of the cards are spread over the screens, two or three cards per screen, in card order.
   If the node shows a look-alike sibling or a demarcated_from link, one screen is a CONTRAST: the action asks to tell the two apart, the say is
   "X и Y путают — расходятся тут: ..." with the single decisive difference.
-  If the node has prerequisites, one screen must explicitly connect to them ("Помнишь X? ...").
+  If the node has prerequisites, one screen must explicitly connect to them ("Помните X? ...").
   Last screen = a one-sentence takeaway the learner should remember.
 - emo: idle | talk | happy | think | surprised | confused. Pick the one matching the explanation (surprised for a twist, think for a distinction, happy for the takeaway).
 

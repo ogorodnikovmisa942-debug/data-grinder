@@ -47,7 +47,7 @@
                 <div id="exam-review" class="hidden flex flex-col gap-4">
                     <div class="exam-stats">
                         <div class="exam-stat"><span id="exam-stat-days" class="exam-stat-num">—</span><span class="exam-stat-label">дней до экзамена</span></div>
-                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span class="exam-stat-label">билетов закреплено</span></div>
+                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span id="exam-stat-ready-label" class="exam-stat-label">билетов закреплено</span></div>
                         <div class="exam-stat"><span id="exam-stat-today" class="exam-stat-num">—</span><span class="exam-stat-label">тем сегодня</span></div>
                     </div>
                     <div class="exam-progress" aria-hidden="true"><div id="exam-progress-fill" class="exam-progress-fill"></div></div>
@@ -96,10 +96,10 @@
                     </div>
 
                     <details class="exam-card" id="exam-edit-wrap">
-                        <summary class="exam-section cursor-pointer">Добавить билеты или сменить дату</summary>
+                        <summary id="exam-add-summary" class="exam-section cursor-pointer">Добавить билеты или сменить дату</summary>
                         <div class="flex flex-col gap-2 mt-2 select-text">
                             <textarea id="exam-add-text" class="oq-modal-field" rows="3" placeholder="Новые билеты — по одному на строку"></textarea>
-                            <button type="button" class="oq-btn" onclick="examAddTickets()">Добавить билеты</button>
+                            <button id="exam-add-btn" type="button" class="oq-btn" onclick="examAddTickets()">Добавить билеты</button>
                             <label class="exam-field">Дата экзамена
                                 <input id="exam-new-date" type="date" class="oq-modal-field" onchange="examChangeDate()">
                             </label>
@@ -110,14 +110,14 @@
                     <button id="exam-sim-btn" type="button" class="oq-btn" onclick="examSimStart()">Симулятор: вытянуть билет</button>
 
                     <div id="exam-missing-wrap" class="hidden flex flex-col gap-2">
-                        <h4 class="exam-section">Нет в книге</h4>
-                        <p class="exam-note">Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.</p>
-                        <button type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
+                        <h4 id="exam-missing-title" class="exam-section">Нет в книге</h4>
+                        <p id="exam-missing-note" class="exam-note">Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.</p>
+                        <button id="exam-rematch-btn" type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
                         <div id="exam-missing" class="flex flex-col gap-2"></div>
                     </div>
 
                     <div class="flex flex-col gap-2">
-                        <h4 class="exam-section">Все билеты</h4>
+                        <h4 id="exam-list-title" class="exam-section">Все билеты</h4>
                         <ol id="exam-list" class="exam-list"></ol>
                     </div>
                 </div>

@@ -24,7 +24,7 @@ from app.services.text_extract import ExtractError, MAX_EXTRACT_BYTES, extract_t
 from app.services.graph_service import resolve_subject_alias
 from app.services.knowledge_path import normalize_subject
 from app.services.deck_import import DeckAlreadyImported, DeckError, deck_fingerprint, import_deck
-from app.services.question_deck import build_question_deck, deck_id_for
+from app.services.question_deck import build_question_deck, deck_id_for, is_question_deck
 from app.services.quota import allows_rematch, enforce_exam_budget, enforce_exam_plan
 
 router = APIRouter()
@@ -140,7 +140,8 @@ async def create_exam(
     title = (payload.title or "").strip() or "Билеты"
     by_answers = any(it["answer"] for it in items) and (not has_path or question_only)
     if by_answers:
-        await enforce_exam_plan(db, current_user, subject)
+        if not (question_only and await _active_question_plan(db, current_user, subject)):   # свой же план вопросов заменяется, а не добавляется
+            await enforce_exam_plan(db, current_user, subject)
         deck = build_question_deck(subject, items, title=title)
         try:
             res = await import_deck(db, current_user, deck, exam_date=payload.exam_date, replace=bool(has_path),
@@ -178,12 +179,63 @@ async def set_exam_date(subject: str, payload: ExamDateIn, current_user: str = D
     return {"id": plan.id, "exam_date": plan.exam_date.isoformat()}
 
 
+async def _active_question_plan(db: AsyncSession, user_id: str, subject: str):
+    """Готовый активный план, собранный из вопросов с ответами (без книги), иначе None."""
+    plan = await get_active_plan(db, user_id, subject)
+    if plan and plan.status == "ready" and is_question_deck((plan.deck_meta or {}).get("deck_id")):
+        return plan
+    return None
+
+
+async def _add_questions(db: AsyncSession, user_id: str, subject: str, plan, text: str) -> dict:
+    """Добавить вопросы в колоду вопросов: без ИИ. Прежние вопросы и ответы берутся из плана, новые дописываются в конец,
+    колода собирается заново и заменяет прежнюю: прогресс совпадающих карточек и пометки билетов сохраняются."""
+    from app.database.models import ExamTicket
+    from app.services.deck_import import norm_text
+    new_items = parse_ticket_list(text, allow_free_text=True)
+    if not new_items:
+        raise HTTPException(status_code=400, detail="Не нашёл ни одного вопроса. Пишите по вопросу на строку, под ним ответ.")
+    rows = (await db.execute(select(ExamTicket).where(ExamTicket.plan_id == plan.id).order_by(ExamTicket.order_idx))).scalars().all()
+    answers = {}
+    if any(t.card_id for t in rows):
+        from app.database.models import Card
+        answers = {c.id: c.translation for c in (await db.execute(
+            select(Card).where(Card.user_id == user_id, Card.id.in_([t.card_id for t in rows if t.card_id])))).scalars().all()}
+    items, known = [], set()
+    for t in rows:
+        if t.status == "skipped":
+            continue
+        answer = (t.user_answer or "").strip() or (answers.get(t.card_id) or "").strip()
+        items.append({"question": t.question, "answer": answer})
+        known.add(norm_text(t.question))
+    added = 0
+    for it in new_items:
+        key = norm_text(it["question"])
+        if key in known or len(items) >= MAX_TICKETS:
+            continue
+        known.add(key)
+        items.append({"question": it["question"], "answer": it.get("answer") or ""})
+        added += 1
+    if not added:
+        return {"id": plan.id, "added": 0}
+    deck = build_question_deck(subject, items, title=plan.title)
+    try:
+        res = await import_deck(db, user_id, deck, exam_date=plan.exam_date, replace=True, with_exam=True)
+    except (DeckAlreadyImported, DeckError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"id": res["plan_id"], "added": added, "by_questions": True, "tickets": res["tickets"]}
+
+
 @router.post("/exam/{subject}/tickets")
 @limiter.limit("10/hour")
 async def add_exam_tickets(request: Request, subject: str, payload: TicketsTextIn, current_user: str = Depends(get_current_user_id),
                            db: AsyncSession = Depends(get_db)):
     """Добавить билеты в готовый план: ИИ сопоставляет только новые, остальные не трогаются, план по дням пересчитывается."""
     await check_experiment_lock(current_user, db)
+    subject = _subject(subject)
+    qplan = await _active_question_plan(db, current_user, subject)
+    if qplan:
+        return await _add_questions(db, current_user, subject, qplan, payload.text)
     items = parse_ticket_list(payload.text)
     if not items:
         raise HTTPException(status_code=400, detail="Не нашёл ни одного билета. Пишите по билету на строку.")
