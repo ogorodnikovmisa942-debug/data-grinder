@@ -350,8 +350,18 @@ def test_api_lists_and_imports_ready_deck():
             assert r.status_code == 409
             r = client.get(f"/api/exam/{SUBJECT}", headers=headers)
             assert r.status_code == 200 and r.json()["status"] == "ready" and r.json()["tickets"]["total"] == 44
+            # Курс из колоды: перед первым уроком не спрашивают «зачем учите» и «что уже знаете»
+            node_id = asyncio.run(_first_node_id(API_USER))
+            lesson = client.get(f"/api/path/node/{node_id}/lesson", headers=headers).json()
+            assert lesson["from_deck"] is True and lesson["learner_context"]["asked"] is True
     finally:
         asyncio.run(_cleanup(API_USER))
+
+
+async def _first_node_id(user: str) -> int:
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(KnowledgeNode.id).where(
+            KnowledgeNode.user_id == user, KnowledgeNode.node_key != INTRO_KEY).order_by(KnowledgeNode.order_idx).limit(1))).scalar_one()
 
 
 def test_cli_imports_for_user(capsys):

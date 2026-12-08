@@ -733,7 +733,7 @@ window.openLesson = async function(nodeId) {
         nodeName: data.node.name,
         subject: data.subject || (typeof currentKgSubject !== 'undefined' ? currentKgSubject : ''),
         delivery: data.delivery || { variant: 'instant', typing: false },
-        learnerContext: data.learner_context || { asked: true },
+        learnerContext: data.from_deck ? { asked: true } : (data.learner_context || { asked: true }),
         analogyCheck: !!data.analogy_check,
         attempts: {},
         marks: {},

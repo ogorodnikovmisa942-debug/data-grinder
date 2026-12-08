@@ -117,6 +117,20 @@ async def find_duplicate_source(db, user_id: str, subject: str, text_hash: str) 
     )).scalar_one_or_none()
 
 
+DECK_SOURCE_KIND = "deck"
+
+
+async def subject_from_deck(db, user_id: str, subject: str) -> bool:
+    """Предмет пришёл из готовой/загруженной колоды (без ИИ): у такого курса уже есть цель и содержание, вопросы
+    «зачем учите» и «что уже знаете» перед первым уроком не нужны. Колоды старой загрузки узнаём по материалу без текста и затрат."""
+    row = (await db.execute(
+        select(Source.id).where(
+            Source.user_id == user_id, Source.subject == normalize_subject(subject),
+            or_(Source.kind == DECK_SOURCE_KIND, (Source.chars == 0) & (Source.cost_usd == 0))).limit(1)
+    )).first()
+    return row is not None
+
+
 async def source_reviews(db, source_id: int) -> int:
     card_ids = select(Card.id).where(Card.source_id == source_id)
     return (await db.execute(select(func.count(ReviewLog.id)).where(ReviewLog.card_id.in_(card_ids)))).scalar() or 0

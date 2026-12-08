@@ -21,9 +21,9 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.timeutil import get_user_timezone, local_now
-from app.database.models import Card, KnowledgeNode, NodeProgress, ReviewLog
+from app.database.models import Card, KnowledgeNode, NodeProgress, ReviewLog, Source
 from app.services.exam_prep import create_ready_plan
-from app.services.knowledge_path import INTRO_KEY, find_duplicate_source, normalize_subject, save_learning_path
+from app.services.knowledge_path import DECK_SOURCE_KIND, INTRO_KEY, find_duplicate_source, normalize_subject, save_learning_path
 
 DECK_FORMAT = "data-grinder-deck"
 DECKS_DIR = Path(__file__).resolve().parents[2] / "data" / "decks"
@@ -316,6 +316,7 @@ async def import_deck(db, user_id: str, deck: dict, exam_date: date | None = Non
         db, user_id, subject, deck_to_path_result(deck), source_name=deck.get("title") or deck["subject"],
         text_hash=fingerprint, chars=0, cost_usd=0.0, replace_source_id=existing.id if existing else None,
     )
+    (await db.get(Source, info["source_id"])).kind = DECK_SOURCE_KIND      # по этому признаку урок знает, что курс из колоды
     carried = await restore_progress(db, user_id, info["source_id"], snap) if snap else None
     rows = (await db.execute(
         select(KnowledgeNode.id, KnowledgeNode.name).where(KnowledgeNode.source_id == info["source_id"])
