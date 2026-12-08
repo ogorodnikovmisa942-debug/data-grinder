@@ -38,8 +38,8 @@ def test_topic_screens_get_terms_refs_and_lead_inline():
     assert by_text.get("Предмет") == "term"
     assert by_text.get("гл. 6 Конституции") == "number"
     last = screens[-1]
-    assert last["say"].startswith("Ещё важно.")          # остаётся в тексте и подсвечивается там же
-    assert {"text": "Ещё важно", "kind": "term"} in last["accents"]
+    lead = next(l for l in ("Ещё два момента", "Ещё три момента", "И ещё") if last["say"].startswith(l + "."))
+    assert {"text": lead, "kind": "term"} in last["accents"]      # связка остаётся в тексте и подсвечивается там же
     assert all("label" not in s for s in screens)
 
 

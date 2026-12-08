@@ -1100,34 +1100,42 @@ window.pickBlurRanges = function(plain, question, count) {
     while ((qm = qRe.exec(qText)) !== null) qStems.add(window.blurStem(qm[0]));
     const freq = {};
     words.forEach(x => { const st = window.blurStem(x.w); freq[st] = (freq[st] || 0) + 1; });
+    // Номер пункта перечисления: слова между «;» и маркерами «1)», «а.» относятся к разным пунктам
+    const markRe = /(?:^|[\s;(])(?:\d{1,3}|[а-яa-z])[.)](?=\s|$)|;/giu;
+    const breaks = [];
+    while ((m = markRe.exec(plain)) !== null) breaks.push(m.index);
+    const itemOf = (pos) => { let n = 0; while (n < breaks.length && breaks[n] < pos) n++; return n; };
     const cands = [];
     words.forEach((x, i) => {
         const low = x.w.toLowerCase().replace(/ё/g, 'е');
-        const hasDigit = /\p{N}/u.test(x.w);
+        const letters = (x.w.match(/\p{L}/gu) || []).length;
+        if (letters < 4) return;                  // числа, маркеры «1)», «а)» и короткие слова не размываем
         if (window.BLUR_STOP_WORDS.has(low)) return;
-        if (!hasDigit && x.w.length < 4) return;
         const st = window.blurStem(x.w);
         let score = 0;
-        if (hasDigit) score += 6;
         score += qStems.has(st) ? -6 : 4;
         score += x.w.length >= 10 ? 4 : x.w.length >= 7 ? 3 : x.w.length >= 5 ? 2 : 1;
         if (freq[st] > 1) score -= 2;
-        cands.push({ i, x, score, st });
+        cands.push({ i, x, score, st, item: itemOf(x.s) });
     });
     cands.sort((a, b) => (b.score - a.score) || (a.i - b.i));
     const picked = [];
     const usedStem = new Set();
-    const take = (allowAdjacent) => {
+    const usedItem = new Set();
+    const take = (allowAdjacent, spread) => {
         for (const c of cands) {
             if (picked.length >= k) break;
             if (picked.includes(c) || usedStem.has(c.st)) continue;
+            if (spread && usedItem.has(c.item)) continue;
             if (!allowAdjacent && picked.some(p => Math.abs(p.i - c.i) === 1)) continue;
             picked.push(c);
             usedStem.add(c.st);
+            usedItem.add(c.item);
         }
     };
-    take(false);
-    take(true);
+    take(false, true);
+    take(false, false);
+    take(true, false);
     return picked.sort((a, b) => a.i - b.i).map(c => [c.x.s, c.x.e]);
 };
 

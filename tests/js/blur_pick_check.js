@@ -41,4 +41,22 @@ assert(blurred(rl.html).every(w => w.length >= 4 || /\d/.test(w)));
 assert.strictEqual(renderDefinitionHTML({ text: 'Орган?', translation: 'Прокуратура' }).count, 0);
 // размечено всё — разметка игнорируется, берётся автовыбор (одно слово из двух)
 assert.strictEqual(renderDefinitionHTML({ text: 'Орган?', translation: '[[Суд присяжных]]' }).count, 1);
+
+// перечисление: маркеры «1)», числа и короткие слова не размываются, слова берутся из разных пунктов
+const enumCard = { text: 'Какие признаки судебной власти?', translation: '1) специальные органы; 2) юридические меры воздействия; 3) строго в установленном законом порядке; 4) обязательность решений и госпринуждение; 5) гарантии законности (обжалование, надзор, контроль).' };
+const re1 = renderDefinitionHTML(enumCard);
+const bl = blurred(re1.html);
+console.log('picks:', JSON.stringify(bl));
+assert(re1.count >= 1 && re1.count <= 3, 'перечисление: ' + re1.count);
+assert(bl.every(w => /^\p{L}{4,}/u.test(w)), 'только слова: ' + bl);
+assert(!bl.some(w => /\d/.test(w)));
+assert.strictEqual(re1.html.replace(/<[^>]+>/g, ''), escapeHTML(enumCard.translation));
+// маркеры и пунктуация
+for (const t of ['а) суд; б) прокуратура; в) адвокатура', '1. Первый этап — подготовка. 2. Второй этап — рассмотрение дела.']) {
+  const rr = renderDefinitionHTML({ text: 'Что?', translation: t });
+  assert(blurred(rr.html).every(w => /^\p{L}{4,}/u.test(w)), t + ' -> ' + blurred(rr.html));
+}
+// явная разметка сильнее автовыбора
+const rm = renderDefinitionHTML({ text: 'Что?', translation: '1) суд; 2) [[прокуратура]]; 3) адвокатура' });
+assert.deepStrictEqual(blurred(rm.html), ['прокуратура']);
 console.log('ok');

@@ -149,7 +149,7 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     cards = [] if is_intro else await _node_cards(db, current_user, node.id)
     if not is_intro and lesson_paragraphs.needs_rebuild(node.lesson) and await subject_from_deck(db, current_user, node.subject):
         # Колода, загруженная до перехода на абзацы: пересобираем урок из тех же тезисов (прогресс хранится отдельно)
-        node.lesson = lesson_paragraphs.paragraphize(node.lesson, cards)
+        node.lesson = lesson_paragraphs.rebuild_lesson(node.lesson, cards)
         await db.commit()
     lesson = lesson_flow.present_lesson(node.lesson, cards, variant, seed=str(node.id), convert=not is_intro)
     learner = _context_dict(await get_learner_context(db, current_user, node.subject))

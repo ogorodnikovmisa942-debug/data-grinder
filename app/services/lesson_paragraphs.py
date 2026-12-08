@@ -3,8 +3,8 @@
 
 - paragraphize: экраны «один тезис — одна строка» собираются в абзацы по 3-5 тезисов, фразы склеиваются в сплошной текст;
   вопрос экрана (ask) остаётся у экрана с его тезисом (не больше одного на экран), карточки экранов объединяются;
-- ensure_card_coverage: карточка, ответа которой нет в тексте урока, получает фразу «вопрос? ответ» — в самый похожий
-  экран или в финальный экран «Ещё важно»;
+- ensure_card_coverage: карточка, ответа которой нет в тексте урока, получает утверждение (не вопрос) — в конец самого
+  похожего экрана или на финальный экран, который начинается естественно («И ещё.», «Ещё два момента.»);
 - append_uncovered: то же для уроков от ИИ — недостающие факты дописываются короткими экранами в конец.
 """
 import copy
@@ -13,14 +13,24 @@ import re
 
 from app.services.ai_gateway import coverage
 from app.services.blur_markup import strip_blur_markup
+from app.services.fact_prose import fact_prose
 
-LESSON_FORMAT = 1                 # метка "para": урок собран абзацами; у старых (по тезису на экран) ключа нет
+LESSON_FORMAT = 2                 # метка "para": урок собран абзацами (2 — факты карточек прозой, не «вопрос? ответ»); у старых ключа нет
 THESES_PER_SCREEN = 4             # целевой размер абзаца
-MAX_BODY_SCREENS = 4              # абзацев (без вступления и «Ещё важно»)
+MAX_BODY_SCREENS = 4              # абзацев (без вступления и финального экрана с добавленными фактами)
 COVER_MIN = 0.6                   # доля значимых слов ответа, чтобы карточка считалась покрытой экраном
 PLACE_MIN = 0.3                   # доля слов факта, общих с экраном, чтобы вписать факт в этот экран
 MAX_FACTS_PER_EXTRA = 3
-EXTRA_LEAD = "Ещё важно."
+_COUNT_WORDS = {2: "два", 3: "три", 4: "четыре"}
+
+
+def extra_lead(n: int) -> str:
+    """Начало финального экрана с добавленными фактами: связка по числу фактов, а не повтор текста карточек."""
+    if n <= 1:
+        return "И ещё."
+    if n in _COUNT_WORDS:
+        return f"Ещё {_COUNT_WORDS[n]} момента."
+    return "Ещё несколько моментов."
 
 _DEFINITION_RE = re.compile(r"^(?:что\s+такое|что\s+означает|что\s+значит|кто\s+такой|кто\s+такие|что\s+называют)\s+(.+?)\s*\??$",
                             re.IGNORECASE | re.DOTALL)
@@ -53,7 +63,12 @@ def sentence(text: str) -> str:
 
 
 def fact_sentence(card) -> str:
-    """Факт карточки прозой: определение «X — это Y.», иначе «Вопрос? Ответ.»."""
+    """Факт карточки прозой, без вопросительных предложений (см. fact_prose)."""
+    return fact_prose(_get(card, "text"), _get(card, "translation"))
+
+
+def legacy_fact_sentence(card) -> str:
+    """Формат фактов до para 2 — «Вопрос? Ответ.»; нужен, чтобы убрать такие дописки из старых уроков при пересборке."""
     q = re.sub(r"\s+", " ", strip_blur_markup(str(_get(card, "text") or ""))).strip()
     a = re.sub(r"\s+", " ", strip_blur_markup(str(_get(card, "translation") or ""))).strip()
     if not a:
@@ -143,7 +158,7 @@ def paragraphize(lesson: dict, cards: list | None = None) -> dict:
 
 def ensure_card_coverage(lesson: dict, cards: list) -> dict:
     """Каждая карточка узла должна быть названа в уроке: ответ >= COVER_MIN слов на одном экране. Недостающие факты
-    вписываются в самый похожий экран (кроме вступления) или в финальный экран «Ещё важно». Меняет lesson на месте;
+    вписываются в самый похожий экран (кроме вступления) или на финальный экран. Меняет lesson на месте;
     возвращает {"cards", "covered", "added_inline", "added_extra"}."""
     screens = lesson.get("screens") or []
     stat = {"cards": len(cards), "covered": 0, "added_inline": 0, "added_extra": 0}
@@ -176,7 +191,7 @@ def ensure_card_coverage(lesson: dict, cards: list) -> dict:
     if leftovers:
         if len(screens) > 1 and screens[-1].get("emo") == "happy":
             screens[-1]["emo"] = "talk"
-        screens.append({"say": f"{EXTRA_LEAD} " + " ".join(f for _, f in leftovers), "emo": "happy", "focus": [],
+        screens.append({"say": f"{extra_lead(len(leftovers))} " + " ".join(f for _, f in leftovers), "emo": "happy", "focus": [],
                         "cards": [cid for cid, _ in leftovers if cid is not None]})
     lesson["screens"] = screens
     return stat
@@ -200,20 +215,70 @@ def append_uncovered(lesson: dict | None, cards: list) -> dict:
             missing.append((_get(c, "id"), fact))
     for i in range(0, len(missing), MAX_FACTS_PER_EXTRA):
         part = missing[i:i + MAX_FACTS_PER_EXTRA]
-        screens.append({"say": (f"{EXTRA_LEAD} " if i == 0 else "") + " ".join(f for _, f in part), "emo": "talk", "focus": [],
+        screens.append({"say": (f"{extra_lead(len(part))} " if i == 0 else "") + " ".join(f for _, f in part), "emo": "talk", "focus": [],
                         "cards": [cid for cid, _ in part if cid is not None]})
     stat["added_extra"] = len(missing)
     return stat
 
 
 def needs_rebuild(lesson: dict | None) -> bool:
-    """Урок колоды старого формата: без метки para, без вопросов и подсветки, с экранами-тезисами (не абзацами)."""
-    if not isinstance(lesson, dict) or lesson.get("para") or len(lesson.get("screens") or []) <= 2:
+    """Урок колоды старого формата: либо абзацы с фактами карточек в виде «вопрос? ответ» (para 1), либо без метки para —
+    без вопросов и подсветки, с экранами-тезисами (не абзацами)."""
+    if not isinstance(lesson, dict) or len(lesson.get("screens") or []) <= 2:
         return False
+    para = lesson.get("para")
+    if para:
+        return isinstance(para, int) and para < LESSON_FORMAT
     for s in lesson["screens"]:
         if not isinstance(s, dict) or s.get("ask") or s.get("focus") or s.get("visual"):
             return False
     return True
+
+
+_OLD_LEADS_RE = re.compile(r"^\s*Ещё важно\.\s*")
+
+
+def strip_legacy_facts(lesson: dict, cards: list) -> dict:
+    """Урок para 1 → без дописанных «вопрос? ответ»: исходные тезисы в базе не хранятся, поэтому фразы-дописки вырезаются
+    по тексту карточек. Экраны, оставшиеся пустыми (финальный «Ещё важно»), удаляются."""
+    out = copy.deepcopy(lesson)
+    legacy = {}
+    for c in cards:
+        f = legacy_fact_sentence(c)
+        if f:
+            legacy[_get(c, "id")] = f
+    screens = []
+    for i, s in enumerate(out.get("screens") or []):
+        if not isinstance(s, dict):
+            continue
+        say = str(s.get("say") or "")
+        if i > 0:
+            for cid, f in legacy.items():
+                if f in say:
+                    say = say.replace(" " + f, "", 1) if " " + f in say else say.replace(f, "", 1)
+                    if cid in (s.get("cards") or []):
+                        s["cards"] = [x for x in s["cards"] if x != cid]
+            say = _OLD_LEADS_RE.sub("", say).strip()
+            if not say:
+                continue
+        s["say"] = say
+        screens.append(s)
+    if len(screens) > 1:
+        screens[-1]["emo"] = "happy"
+    out["screens"] = screens
+    return out
+
+
+def rebuild_lesson(lesson: dict, cards: list | None = None) -> dict:
+    """Пересборка сохранённого урока колоды под текущий формат: para 1 — убрать старые дописки и вписать факты заново;
+    без метки — собрать абзацы из тезисов."""
+    if isinstance(lesson, dict) and lesson.get("para"):
+        out = strip_legacy_facts(lesson, cards or [])
+        out["para"] = LESSON_FORMAT
+        if cards:
+            ensure_card_coverage(out, cards)
+        return out
+    return paragraphize(lesson, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +296,7 @@ _TERM_RE = re.compile(r"([^\s—:.!?,;«»\"()][^—:.!?,;«»\"()]*?)\s*(?:—|
 _REF_RE = re.compile(r"\b(?:гл|ст|п|ч|абз|пп)\.\s*\d+(?:[-.]\d+)*(?:\s+[А-ЯЁ][а-яё]+)?")
 _QTY_RE = re.compile(r"\b\d+(?:[,.]\d+)?\s*(?:%|дн\w*|суток|сутки|лет|год\w*|месяц\w*|недел\w*|час\w*|тыс\w*|млн|руб\w*|базов\w+\s+величин\w*)")
 _YEAR_RE = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b(?:\s+год\w*)?")
-_LEAD_RE = re.compile(r"^(Ещё важно)\.")
+_LEAD_RE = re.compile(r"^(И ещё|Ещё (?:два|три|четыре) момента|Ещё несколько моментов)\.")
 
 
 def _norm_word(w: str) -> str:
@@ -282,7 +347,7 @@ def card_key_terms(card) -> list[str]:
 
 def compute_accents(say: str, cards: list | None = None) -> tuple[str, list[dict]]:
     """(say без разметки [[…]]/**…**, акценты). Акцент — {"text": подстрока say, "kind": "term"|"key"|"number"};
-    не больше MAX_ACCENTS, без пересечений, порядок как в тексте. Приоритет: разметка, «Ещё важно» (остаётся в тексте),
+    не больше MAX_ACCENTS, без пересечений, порядок как в тексте. Приоритет: разметка, связка финального экрана (остаётся в тексте),
     ключевые термины карточек экрана, определяемое слово в начале фразы, числа и ссылки на нормы."""
     say = str(say or "")
     cands: list[tuple[int, int, str]] = []          # (start, end, kind) в порядке приоритета
@@ -347,5 +412,5 @@ def annotate_accents(screens: list[dict], cards: list | None = None) -> None:
         s["say"], s["accents"] = compute_accents(s.get("say"), linked)
 
 
-__all__ = ["paragraphize", "ensure_card_coverage", "append_uncovered", "fact_sentence", "sentence", "needs_rebuild", "card_coverage",
+__all__ = ["paragraphize", "rebuild_lesson", "strip_legacy_facts", "legacy_fact_sentence", "extra_lead", "ensure_card_coverage", "append_uncovered", "fact_sentence", "sentence", "needs_rebuild", "card_coverage",
            "compute_accents", "annotate_accents", "card_key_terms"]
