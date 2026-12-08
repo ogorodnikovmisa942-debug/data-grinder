@@ -1,5 +1,6 @@
 """Готовая колода внутри приложения: «⚡ изменилось», план дня из колоды, билет по пунктам, повтор запросов без дублей."""
 import asyncio
+import json
 from datetime import date, timedelta
 
 import pytest
@@ -272,3 +273,43 @@ def test_emergency_needed_when_deck_is_squeezed_into_three_days(deck):
         assert data["deck"]["days"] == 3 and data["deck"]["today_tickets"]
     finally:
         asyncio.run(_cleanup())
+
+
+# --- Утверждения карточек (`fact`) в уроках ------------------------------------------------------------------------
+
+def test_import_stores_fact_and_old_lesson_is_rebuilt_with_backfilled_facts(imported):
+    from app.services import lesson_paragraphs
+    node = _first_topic_node()
+
+    async def cards_with_fact():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(func.count(Card.id)).where(Card.user_id == USER, Card.fact.isnot(None)))).scalar()
+    total = sum(len(t["cards"]) for t in load_deck(DECK_ID)["topics"])
+    assert asyncio.run(cards_with_fact()) == total > 0                          # при импорте факт записан каждой карточке колоды
+
+    async def age():
+        """Колода, импортированная до `fact`: у карточек факта нет, урок собран по формату para 2 с дописками."""
+        async with AsyncSessionLocal() as db:
+            await db.execute(Card.__table__.update().where(Card.user_id == USER).values(fact=None))
+            n = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == node.id))).scalar_one()
+            cards = [c for c in (await db.execute(select(Card).where(Card.node_id == node.id))).scalars()]
+            lesson = json.loads(json.dumps(n.lesson))
+            lesson["para"] = 2
+            extra = " ".join(lesson_paragraphs.prose_v2_sentence(c) for c in cards[:2])
+            lesson["screens"].append({"say": "Ещё два момента. " + extra, "emo": "happy", "focus": [], "cards": [c.id for c in cards[:2]]})
+            n.lesson = lesson
+            await db.commit()
+    asyncio.run(age())
+    _open_all_topics()
+    with TestClient(__import__("main").app) as client:
+        h = _api(client)
+        res = client.get(f"/api/path/node/{node.id}/lesson", headers=h).json()
+    screens = res["lesson"]["screens"]
+    text = " ".join(s["say"] for s in screens)
+    assert "Ещё два момента" not in text                                        # дописки para 2 убраны
+    deck_t = load_deck(DECK_ID)["topics"][0]
+    assert asyncio.run(cards_with_fact()) >= len(deck_t["cards"])               # факты подставлены из JSON колоды
+    assert all(text.count(c["fact"]) <= 1 for c in deck_t["cards"])             # и ничего не продублировано
+    assert any(c["fact"] in text for c in deck_t["cards"])
+
+

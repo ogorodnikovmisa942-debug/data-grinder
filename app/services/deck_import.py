@@ -9,7 +9,8 @@
 Формат колоды (format = "data-grinder-deck"):
   subject, title, deck_id, version, exam {title, default_days}, intro [экраны], links [{from, to, relation, label}],
   topics [{n, key, title, section, summary, outline [{text, variants}], pretest [{id, q, correct, wrong[3], why, change}],
-           cards [{id, text, translation, secondary_text, answer_type, distractors[3], key_points?, example?, flags, change?}]}]
+           cards [{id, text, translation, secondary_text, answer_type, distractors[3], key_points?, example?, fact?, flags, change?}]}]
+  fact — та же мысль, что в вопросе и ответе, утверждением (одно-два предложения): текст урока берёт её как есть
 """
 import hashlib
 import json
@@ -18,11 +19,12 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.timeutil import get_user_timezone, local_now
 from app.database.models import Card, KnowledgeNode, NodeProgress, ReviewLog, Source
 from app.services import lesson_paragraphs
+from app.services.blur_markup import strip_blur_markup
 from app.services.exam_prep import create_ready_plan
 from app.services.knowledge_path import DECK_SOURCE_KIND, INTRO_KEY, find_duplicate_source, normalize_subject, save_learning_path
 
@@ -111,6 +113,58 @@ def list_decks() -> list[dict]:
     return out
 
 
+_FACTS_CACHE: dict[str, tuple[float, str, dict[str, str]]] = {}      # путь → (mtime, предмет, {вопрос: fact})
+
+
+def question_key(text: str) -> str:
+    """Вопрос карточки для сопоставления с колодой: без разметки размытия, регистра, ё/е, пробелов и знаков по краям."""
+    t = re.sub(r"\s+", " ", strip_blur_markup(str(text or ""))).strip().lower().replace("ё", "е")
+    return t.strip(" ?!.…")
+
+
+def ready_deck_facts(subject: str) -> dict[str, str]:
+    """{вопрос: fact} по готовым колодам из data/decks с этим предметом (для карточек, импортированных до появления `fact`)."""
+    want = normalize_subject(subject)
+    out: dict[str, str] = {}
+    for path in sorted(DECKS_DIR.glob("*.json")):
+        try:
+            mtime = path.stat().st_mtime
+            cached = _FACTS_CACHE.get(str(path))
+            if not cached or cached[0] != mtime:
+                deck = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(deck, dict) or deck.get("format") != DECK_FORMAT:
+                    _FACTS_CACHE[str(path)] = (mtime, "", {})
+                else:
+                    facts = {question_key(c.get("text")): str(c["fact"]).strip()
+                             for t in deck.get("topics") or [] for c in t.get("cards") or [] if str(c.get("fact") or "").strip()}
+                    _FACTS_CACHE[str(path)] = (mtime, normalize_subject(str(deck.get("subject") or "")), facts)
+            _, deck_subject, facts = _FACTS_CACHE[str(path)]
+        except (OSError, json.JSONDecodeError):
+            continue
+        if deck_subject and deck_subject == want:
+            out.update(facts)
+    return out
+
+
+async def backfill_card_facts(db, cards: list[dict], subject: str) -> int:
+    """Карточкам без `fact` (предмет пришёл из готовой колоды, импорт был раньше) подставляет fact из JSON колоды по тексту
+    вопроса и сохраняет в базе. cards — словари {id, text, fact}; обновляются на месте. Возвращает число заполненных."""
+    missing = [c for c in cards if not str(c.get("fact") or "").strip()]
+    if not missing:
+        return 0
+    facts = ready_deck_facts(subject)
+    if not facts:
+        return 0
+    done = 0
+    for c in missing:
+        fact = facts.get(question_key(c.get("text")))
+        if fact:
+            c["fact"] = fact
+            await db.execute(update(Card).where(Card.id == c["id"]).values(fact=fact))
+            done += 1
+    return done
+
+
 def deck_fingerprint(deck: dict) -> str:
     """Отпечаток колоды для Source.text_hash: одна колода = один материал, какой бы ни была версия."""
     return hashlib.sha256(f"deck:{deck['deck_id']}".encode("utf-8")).hexdigest()
@@ -154,7 +208,7 @@ def topic_lesson(t: dict) -> dict:
         screens[-1]["emo"] = "happy"
     lesson = {"screens": screens, "check": [pretest_check(p) for p in (t.get("pretest") or [])[:2]]}
     # Связный текст вместо «по тезису на экран»; факты карточек, которых в тезисах нет, вписываются прозой
-    cards = [{"id": c.get("id"), "text": c["text"], "translation": c["translation"]} for c in t.get("cards") or []]
+    cards = [{"id": c.get("id"), "text": c["text"], "translation": c["translation"], "fact": c.get("fact")} for c in t.get("cards") or []]
     return lesson_paragraphs.paragraphize(lesson, cards)
 
 
@@ -174,6 +228,7 @@ def _card_fields(c: dict) -> dict:
         "translation": c["translation"].strip(),
         "secondary_text": (c.get("secondary_text") or "").strip(),
         "example": (c.get("example") or "").strip(),
+        "fact": (str(c.get("fact") or "").strip() or None),
         "answer_type": c.get("answer_type"),
         "distractors": list(c.get("distractors") or []) or None,
         "key_points": c.get("key_points") or None,

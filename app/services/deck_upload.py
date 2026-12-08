@@ -4,7 +4,8 @@
 Любой вход приводится к внутреннему виду «data-grinder-deck», который понимает deck_import.import_deck.
 Минимум для своей колоды: предмет (или название) и карточки с вопросом q и ответом a. Остальное необязательно:
   subject, title, deck_id, exam {title, default_days}, intro [строки],
-  cards [{q, a, wrong[], topic, hint, example, tags[], change}]        — карточки без тем (тема берётся из topic)
+  cards [{q, a, wrong[], topic, hint, example, fact, tags[], change}]  — карточки без тем (тема берётся из topic);
+                                                                       fact — та же мысль утверждением, для текста урока
   topics [{title, summary, outline [строка | {text, variants}], pretest [{q, correct, wrong[]}], cards [...]}]
   tickets [{question, topic?, points [строка | {text, variants}]}]     — билеты: план экзамена нужен и дата экзамена
   plan, changes — как в готовых колодах.
@@ -143,6 +144,9 @@ def _norm_card(c, where: str, errors: list[str]) -> dict | None:
            "distractors": wrong[:3], "flags": [], "topic": _s(c.get("topic"))}
     if c.get("change"):
         out["change"] = str(c["change"])[:40]
+    fact = _s(c.get("fact"))[:MAX_FIELD]
+    if fact:
+        out["fact"] = fact
     return out
 
 

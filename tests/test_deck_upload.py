@@ -85,6 +85,14 @@ def test_minimal_json_deck():
     assert deck["deck_id"].startswith("u_")
 
 
+def test_card_fact_is_kept_and_optional():
+    deck, problems = parse_upload("факт.json", _json({"subject": "Мини", "cards": [
+        {"q": "Кто назначает судей?", "a": "Президент", "fact": "  Судей назначает Президент.  "}, {"q": "2+2?", "a": "4"}]}))
+    assert problems == []
+    cards = deck["topics"][0]["cards"]
+    assert cards[0]["fact"] == "Судей назначает Президент." and "fact" not in cards[1]
+
+
 def test_title_or_filename_is_enough_for_subject():
     deck, _ = parse_upload("Химия.json", _json({"cards": [{"q": "H2O?", "a": "Вода"}]}))
     assert deck["subject"] == "Химия"

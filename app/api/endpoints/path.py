@@ -13,6 +13,7 @@ from app.database.models import KnowledgeNode, Card, LearningEvent, LearnerConte
 from app.database.session import get_db
 from app.services import lesson_flow, lesson_paragraphs
 from app.services.client_requests import already_done, commit_once
+from app.services.deck_import import backfill_card_facts
 from app.services.knowledge_path import (
     get_path_state, is_node_open, complete_lesson, fact_texts, next_path_step, get_day_plan, get_today_summary,
     normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source, subject_from_deck,
@@ -114,11 +115,11 @@ async def get_day(subject: str, current_user: str = Depends(get_current_user_id)
 
 async def _node_cards(db: AsyncSession, user_id: str, node_id: int) -> list[dict]:
     rows = (await db.execute(
-        select(Card.id, Card.text, Card.translation, Card.distractors)
+        select(Card.id, Card.text, Card.translation, Card.distractors, Card.fact)
         .where(Card.user_id == user_id, Card.node_id == node_id, Card.is_suspended.isnot(True))
         .order_by(Card.topological_rank, Card.id)
     )).all()
-    return [{"id": r[0], "text": r[1], "translation": r[2], "distractors": r[3]} for r in rows]
+    return [{"id": r[0], "text": r[1], "translation": r[2], "distractors": r[3], "fact": r[4]} for r in rows]
 
 
 async def get_learner_context(db: AsyncSession, user_id: str, subject: str) -> LearnerContext | None:
@@ -149,6 +150,7 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     cards = [] if is_intro else await _node_cards(db, current_user, node.id)
     if not is_intro and lesson_paragraphs.needs_rebuild(node.lesson) and await subject_from_deck(db, current_user, node.subject):
         # Колода, загруженная до перехода на абзацы: пересобираем урок из тех же тезисов (прогресс хранится отдельно)
+        await backfill_card_facts(db, cards, node.subject)      # карточки, импортированные до поля `fact`: берём из JSON колоды
         node.lesson = lesson_paragraphs.rebuild_lesson(node.lesson, cards)
         await db.commit()
     lesson = lesson_flow.present_lesson(node.lesson, cards, variant, seed=str(node.id), convert=not is_intro)

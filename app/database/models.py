@@ -93,6 +93,8 @@ class Card(Base):
     change_id = Column(String(40), nullable=True, index=True)
     # Пометки пользователя: список кодов «flash» (⚡ изменилось), «star» (★ важно); change_id тоже считается «flash»
     marks = Column(JSON, nullable=True)
+    # Та же мысль, что в вопросе и ответе, но утверждением: для текста урока (необязательное поле колоды `fact`)
+    fact = Column(Text, nullable=True)
 
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")

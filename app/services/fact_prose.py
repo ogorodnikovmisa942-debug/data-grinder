@@ -1,44 +1,48 @@
-"""Факт карточки прозой (без ИИ): пара «вопрос — ответ» превращается в утверждение, пригодное для текста урока.
+"""Факт карточки прозой (без ИИ) — запасной вариант, когда у карточки нет готового поля `fact`.
 
-Вопросительных предложений на выходе нет. Формы:
-  «Что такое X?»                 → «X — это Y.»
-  «Какие признаки X?»            → «Признаки X: a, b и c.»  (маркеры «1) …; 2) …» снимаются)
-  «Кто назначает судей?»         → «Судей назначает президент.» (если ответ короткий), иначе «Назначает судей: …»
-  «Когда/В какой срок …?»        → «<Предмет> — ответ.»
-  «Почему X?»                    → «X, потому что y.» (если ответ не начинается с «потому что/так как/чтобы»), иначе «X: y.»
-  остальное                      → «<вопрос без вопросительного слова>: ответ.»
+Колода может принести утверждение само («fact» в карточке): тогда этот модуль не нужен. Здесь только то, что превращается
+в связную фразу без риска исказить смысл; всё остальное — None, и в текст урока ничего не добавляется:
+  «Что такое X?»                                   → «X — это Y.»
+  «Какие/Каковы/Назовите <признаки|виды|…> X?»     → «<Признаки> X: a, b и c.»   (маркеры «1) …; 2) …» снимаются)
+  «Почему X?» (в X есть подлежащее и сказуемое)    → «X, потому что y.»
+  остальное: если ответ сам по себе законченное предложение — он и есть факт; иначе None.
+Слова вопроса не склоняются: падежи подбирать нельзя, поэтому вопросы вроде «Кто назначает судей?» не переписываются.
 """
 import re
 
 from app.services.blur_markup import strip_blur_markup
 
-_DEFINITION_RE = re.compile(r"^(?:что\s+такое|что\s+означает|что\s+значит|кто\s+такой|кто\s+такие|что\s+называют)\s+(.+?)\s*\??$",
+_DEFINITION_RE = re.compile(r"^(?:что\s+такое|кто\s+такой|кто\s+такие|что\s+называют)\s+(.+?)\s*\??$",
                             re.IGNORECASE | re.DOTALL)
 _NUM = r"(?:два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|\d+)"
-_ENUM_HEADS = ("признак", "вид", "принцип", "функци", "задач", "стади", "способ", "форм", "основани", "полномочи", "этап", "элемент",
-               "условие", "условия", "требовани", "гаранти", "источник", "права", "обязанност", "цел", "метод", "тип", "категори",
-               "групп", "уровн", "звень", "ступен", "инстанци", "компонент", "свойств", "черты", "особенност", "правила", "меры",
-               "стороны", "участник", "субъект", "органы", "суды", "действия", "последстви", "причин", "виды")
+# Существительное вопроса → форма именительного падежа множественного числа («пять функций» → «функции»)
+_ENUM_HEADS = {
+    "признак": "признаки", "признаки": "признаки", "признаков": "признаки",
+    "вид": "виды", "виды": "виды", "видов": "виды",
+    "принцип": "принципы", "принципы": "принципы", "принципов": "принципы",
+    "функци": "функции", "функции": "функции", "функций": "функции",
+    "элемент": "элементы", "элементы": "элементы", "элементов": "элементы",
+    "стади": "стадии", "стадии": "стадии", "стадий": "стадии",
+    "задач": "задачи", "задачи": "задачи",
+    "цел": "цели", "цели": "цели", "целей": "цели",
+}
 _ENUM_Q_RE = re.compile(r"^(?:какие|каковы|назовите|перечислите|укажите)\s+(?:" + _NUM + r"\s+)?(\w+)\s*(.*)$", re.I | re.S)
-_VERB_END_RE = re.compile(r"(?:ет|ёт|ит|ут|ют|ат|ят|ется|ётся|ится|ются|ятся|ают|яют|ла|ло|ли|ал|ил|ел|ть|ться)$", re.I)
-_WHO_RE = re.compile(r"^(кто|что)\s+(\w+)\s+(.+)$", re.I | re.S)
 _WHY_RE = re.compile(r"^(почему|зачем)\s+(.+)$", re.I | re.S)
-_WHEN_RE = re.compile(r"^(?:когда|в\s+какой\s+срок|в\s+какие\s+сроки|в\s+какое\s+время|какой\s+срок|каков\s+срок|как\s+часто|сколько)\s+(.+)$",
-                      re.I | re.S)
-_OBLIQUE_RE = re.compile(r"^(?:кому|кого|чему|чего|кем|чем|о\s+чём|о\s+ком)\s+(\w+)\s+(.+)$", re.I | re.S)
-_ADJ_END_RE = re.compile(r"(?:ен|ён|на|но|ны|ый|ой|ий)$", re.I)
-_MODAL = {"можно", "нужно", "нельзя", "необходимо", "должен", "обязан", "вправе", "должны", "обязаны"}
-_TAIL_Q_RE = re.compile(r"^(.+?)\s*([—–:])\s*(?:какой|какая|какое|какие|какого|какую|каким|что|как|кто|сколько|когда|где|почему|зачем|чем|"
-                        r"в\s+каком|в\s+какой|по\s+каким)\b.*$", re.I | re.S)
-_YESNO_RE = re.compile(r"^(\w+)\s+ли\s+(.+)$", re.I | re.S)
-_INTERROG = ("для чего", "за что", "каким", "какими", "какого", "какому", "какую", "какой", "какая", "какое", "какие", "каком", "каких",
-             "какова", "каково", "каков", "каковы", "чьё", "чей", "чья", "чьи", "сколько", "почему", "зачем", "когда", "где", "куда",
-             "откуда", "как", "кто", "кого", "кому", "кем", "что", "чего", "чему", "чем", "назовите", "перечислите", "укажите")
-_SECOND_Q_RE = re.compile(r"\s(?:и|а)\s+(?:когда|кто|что|какой|какие|какая|сколько|как|где|почему|кем|кого|кому|чем|каким|какими)\s", re.I)
 _BECAUSE_RE = re.compile(r"^(?:потому\s+что|так\s+как|поскольку|чтобы|ради|для\s+того)", re.I)
+_PURPOSE_RE = re.compile(r"^(?:чтобы|для\s+того)", re.I)
+_SECOND_Q_RE = re.compile(r"\s(?:и|а)\s+(?:когда|кто|что|какой|какие|какая|сколько|как|где|почему|кем|кого|кому|чем|каким|какими)\s", re.I)
 _MARKER_RE = re.compile(r"(?:^|;)\s*(?:\d{1,2}[.)]|[а-яa-z]\))\s+", re.I)
 _MARKED_RE = re.compile(r"^\s*(?:\d{1,2}[.)]|[а-яa-z]\))\s+", re.I)
-_PREP_Q_RE = re.compile(r"^(в|на|по|с|до|при|для|за|из|от|о|об)\s+(?:каком|какой|каких|какие|какую|каким|какого|какому|какими|какое)\s+", re.I)
+
+_VERB_END_RE = re.compile(r"(?:ет|ёт|ит|ут|ют|ат|ят|ется|ётся|ится|утся|ются|атся|ятся|ал|ил|ел|ыл|ул|али|или|ели|ыли|ули)$")
+_NOT_VERBS = {"совет", "комитет", "аппарат", "депутат", "бюджет", "кабинет", "результат", "документ", "билет", "акт", "ответ", "привет",
+              "министерство", "правительство", "сенат", "кредит", "иммунитет", "авторитет", "суверенитет", "приоритет",
+              "пленум", "кворум", "референдум"}
+_BAD_START_RE = re.compile(
+    r"^(?:в|во|на|по|с|со|до|при|для|за|из|от|о|об|обо|к|ко|у|через|между|над|под|без|про|перед|после|около|среди|"
+    r"и|а|но|или|что|чтобы|как|если|когда|потому|так|то|же|ли|да|нет|это|он|она|оно|они|его|её|их|там|тогда|такой|такая|такие|"
+    r"только|также|всё|все|иначе|затем|далее|ст|статья|ч|часть|п|пункт|гл|глава|абз|пп)\b\.?", re.I)
+_MIN_WORDS = 5
 
 
 def capitalize(s: str) -> str:
@@ -74,7 +78,7 @@ def flatten_enum(a: str) -> str:
     return ", ".join(items[:-1]) + " и " + items[-1]
 
 
-def _proper_words(*texts: str) -> set[str]:
+def proper_words(*texts: str) -> set[str]:
     """Слова с заглавной не в начале предложения (имена, названия): их не переводим в строчные."""
     out = set()
     for t in texts:
@@ -96,94 +100,84 @@ def lower_join(y: str, proper: set[str]) -> str:
     return y[:1].lower() + y[1:]
 
 
-def _strip_interrogative(q: str) -> str:
-    pm = _PREP_Q_RE.match(q)
-    if pm:
-        return f"{pm.group(1)} {q[pm.end():]}"
-    low = q.lower()
-    for w in _INTERROG:
-        if low.startswith(w + " "):
-            return q[len(w):].strip()
-    return q
+def _verbish(word: str) -> bool:
+    w = re.sub(r"[^\w-]", "", word)
+    return len(w) >= 4 and w.islower() and w not in _NOT_VERBS and bool(_VERB_END_RE.search(w))
 
 
-def _after_colon(lead: str, y: str, proper: set[str], sep: str = ":") -> str:
-    y = lower_join(y.rstrip(" ;,."), proper)
-    lead = lead.rstrip(" :,—-")
-    if sep == ":" and ":" in y:
-        sep = "—"
-    return sentence(f"{lead}{sep} {y}" if sep == ":" else f"{lead} {sep} {y}")
+def _has_verb(text: str) -> bool:
+    return any(_verbish(w) for w in text.split())
 
 
-def fact_prose(question: str, answer: str) -> str:
+_ADJ_RE = re.compile(r"(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ым|им|ую|юю|ых|их|ыми|ими)$", re.I)
+
+
+def _stem(w: str) -> str:
+    w = re.sub(r"[^\w-]", "", w.lower())
+    return w[:5]
+
+
+def _self_contained(a: str, q: str) -> bool:
+    """Ответ можно привести без вопроса: законченное предложение, подлежащее которого названо в вопросе. Обрывки
+    («Объединил ВС…», «Во второй — …», «Должностные лица …») не годятся: подлежащее у них осталось в вопросе."""
+    words = a.split()
+    if len(words) < _MIN_WORDS or "?" in a:
+        return False
+    first = words[0]
+    if not (first[0].isupper() or first[0] in "«\"") or _BAD_START_RE.match(first.strip("«\"").lower()):
+        return False
+    if re.match(r"^\S+(?:\s+\S+){0,2}\s+—\s+(?!это\b)", a):
+        return False                                   # «X — Y» без сказуемого: определение или ярлык, не предложение
+    subject = first
+    if _ADJ_RE.search(re.sub(r"[^\w-]", "", first.lower())):    # «Судебная власть шире…»: подлежащее — существительное после прилагательного
+        subject = words[1]
+        if _ADJ_RE.search(subject.lower()) or _verbish(subject):
+            return False
+    if _verbish(subject.lower()) or not _has_verb(a):
+        return False
+    q_words = [re.sub(r"[^\w-]", "", w.lower()) for w in q.split()]
+    sw = re.sub(r"[^\w-]", "", subject.lower())
+    if len(sw) < 4:
+        return sw in q_words
+    return any(qw.startswith(_stem(sw)) for qw in q_words if len(qw) >= 4)
+
+
+def fact_prose(question: str, answer: str) -> str | None:
     q = re.sub(r"\s+", " ", strip_blur_markup(str(question or ""))).strip()
     a = re.sub(r"\s+", " ", strip_blur_markup(str(answer or ""))).strip()
     if not a:
-        return ""
+        return None
     a_clean = a.rstrip(" ;,")
+    compound = bool(_SECOND_Q_RE.search(q + " ")) or q.count("?") > 1
     m = _DEFINITION_RE.match(q)
-    if m:
+    if m and not compound:
         body = re.sub(r"^это\s+", "", a_clean, flags=re.IGNORECASE)
-        return sentence(f"{m.group(1).strip()} — это {lower_first(body)}")
-    q = q.rstrip("?!… ").strip()
-    if q.endswith(".") and not re.search(r"\b[а-яё]{1,3}\.$", q):
-        q = q[:-1].strip()
+        if not re.match(r"(?:да|нет)\b", body, re.I) and not _has_verb(" ".join(body.split()[:3])):
+            return sentence(f"{m.group(1).strip()} — это {lower_first(body)}")
+    qs = q.rstrip("?!… ").strip()
+    if qs.endswith(".") and not re.search(r"\b[а-яё]{1,3}\.$", qs):
+        qs = qs[:-1].strip()
     y = flatten_enum(a_clean)
-    y = re.sub(r"^(да|нет)\s*[:—–-]\s+", lambda mm: mm.group(1) + ", ", y, flags=re.I)
-    if not q:
-        return sentence(y)
-    tail = _TAIL_Q_RE.match(q)
-    if tail and not _DEFINITION_RE.match(q):         # «Принцип X — что он значит?» → «Принцип X — ответ.»
-        return _after_colon(capitalize(tail.group(1)), y, _proper_words(q, a), ":" if tail.group(2) == ":" else "—")
-    if _SECOND_Q_RE.search(q + " ") or "?" in q:
-        return sentence(y)                    # составной вопрос: ответ содержательнее обрывка вопроса
-    proper = _proper_words(q, a)
+    proper = proper_words(qs, a)
 
-    m = _ENUM_Q_RE.match(q)
-    if m and m.group(1).lower().startswith(_ENUM_HEADS) and not any(_VERB_END_RE.search(w) for w in m.group(2).split()):
+    m = _ENUM_Q_RE.match(qs)
+    if m and not compound and m.group(1).lower() in _ENUM_HEADS and not _has_verb(m.group(2)):
         rest = re.sub(r"^у\s+", "", m.group(2).strip())
-        head = m.group(1)
-        if head.lower().endswith("ов") and len(head) > 4:          # «пять признаков» → «признаки»
-            stem = head[:-2]
-            head = stem + ("и" if stem[-1] in "кгхжшщч" else "ы")
-        return _after_colon(f"{capitalize(head)} {rest}".strip(), y, proper)
+        if rest and not _BAD_START_RE.match(y.lower()):
+            head = capitalize(_ENUM_HEADS[m.group(1).lower()])
+            return sentence(f"{head} {rest}: {lower_join(y.rstrip(' ;,.'), proper)}")
 
-    m = _WHY_RE.match(q)
-    if m:
-        lead = capitalize(m.group(2).strip())
-        if m.group(1).lower() == "почему" and not _BECAUSE_RE.match(y):
+    m = _WHY_RE.match(qs)
+    if m and not compound:
+        subject = m.group(2).strip()
+        if m.group(1).lower() == "почему" and len(subject.split()) >= 3 and _has_verb(subject):
+            lead = capitalize(subject)
+            if _BECAUSE_RE.match(y):
+                return sentence(f"{lead}, {y.rstrip(' ;,.')}")
             return sentence(f"{lead}, потому что {lower_join(y.rstrip(' ;,.'), proper)}")
-        return _after_colon(lead, y, proper)
+        if m.group(1).lower() == "зачем" and len(subject.split()) >= 3 and _has_verb(subject) and _PURPOSE_RE.match(y):
+            return sentence(f"{capitalize(subject)}, {y.rstrip(' ;,.')}")
 
-    m = _WHO_RE.match(q)
-    if m and _VERB_END_RE.search(m.group(2)):
-        verb, obj = m.group(2), m.group(3).strip()
-        if m.group(1).lower() == "кто" and len(y.split()) <= 12 and ";" not in y:
-            return sentence(f"{capitalize(obj)} {verb} {lower_join(y.rstrip(' ;,.'), proper)}")
-        return _after_colon(f"{capitalize(verb)} {obj}", y, proper)
-
-    m = _OBLIQUE_RE.match(q)
-    if m and (_VERB_END_RE.search(m.group(1)) or _ADJ_END_RE.search(m.group(1))):
-        lead = f"{capitalize(m.group(2).strip())} {m.group(1)}"
-        if len(y.split()) <= 14 and ";" not in y:
-            return sentence(f"{lead} {lower_join(y.rstrip(' ;,.'), proper)}")
-        return _after_colon(lead, y, proper)
-
-    m = _WHEN_RE.match(q)
-    if m:
-        lead = capitalize(m.group(1).strip())
-        if re.match(r"(?:какой|каков)\s+срок", q, re.I):
-            lead = "Срок " + m.group(1).strip()
-        return _after_colon(lead, y, proper, "—")
-
-    m = _YESNO_RE.match(q)
-    if m and re.match(r"(?:да|нет)\b", y, re.I):
-        words = m.group(2).split()
-        if m.group(1).lower() in _MODAL or len(words) < 2:
-            lead = f"{capitalize(m.group(1))} {m.group(2)}"
-        else:
-            lead = f"{capitalize(words[0])} {m.group(1).lower()} {' '.join(words[1:])}".strip()
-        return _after_colon(lead, y, proper)
-
-    lead = capitalize(_strip_interrogative(q) or q)
-    return _after_colon(lead, y, proper)
+    if _self_contained(a_clean, qs):
+        return sentence(a_clean)
+    return None

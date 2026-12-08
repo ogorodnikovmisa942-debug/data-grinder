@@ -123,6 +123,9 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE cards ADD COLUMN marks JSON"))
         if columns_tickets and "marks" not in columns_tickets:
             await db.execute(text("ALTER TABLE exam_tickets ADD COLUMN marks JSON"))
+        # Готовое утверждение карточки для текста урока (alembic 20261211_card_fact)
+        if "fact" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN fact TEXT"))
 
         # Предтест темы: вопросы и кэш типичных ошибок новичков (alembic 20261208_pretest_attempts)
         res_nodes = await db.execute(text("PRAGMA table_info(knowledge_nodes)"))
