@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>__TITLE__</title>
+<meta name="claude:search" content="Тренажёр для подготовки к зачёту: билеты, карточки с интервальным повторением, претест «сначала угадай», экзамен-симулятор и план по дням. Работает в браузере, прогресс хранится на устройстве и, если страница открыта в аккаунте, синхронизируется между устройствами. Похож на Anki или карточки для экзамена.">
 <style>
 :root {
   --bg: #f6f6f3; --fg: #1d1d1f; --muted: #66666d; --card: #ffffff; --line: #e2e2de; --soft: #efefeb;
@@ -135,14 +136,62 @@ function loadState() {
   if (!s.settings.examDate) s.settings.examDate = isoDay(addDays(new Date(s.settings.start + "T00:00:00"), (DECK.exam && DECK.exam.default_days) || 7));
   return s;
 }
-function save() {
+function save(fromCloud) {
+  if (!fromCloud) S.updatedAt = Date.now();
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { storageOk = false; }
+  if (!fromCloud) cloudPush();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Синхронизация через аккаунт (только когда страница открыта онлайн и просмотрщик даёт хранилище).
+// Офлайн (file://) window.claude нет — всё работает на localStorage, как раньше.
+// Один документ на колоду в личной папке пользователя; побеждает более свежий updatedAt.
+// ---------------------------------------------------------------------------------------------
+const cloud = { ref: null, status: "off", busy: false, again: false, timer: null };
+function cloudPush() {
+  if (!cloud.ref) return;
+  clearTimeout(cloud.timer);
+  cloud.timer = setTimeout(cloudWrite, 1500);
+}
+async function cloudWrite() {
+  if (!cloud.ref) return;
+  if (cloud.busy) { cloud.again = true; return; }
+  cloud.busy = true;
+  try { await cloud.ref.set(JSON.parse(JSON.stringify(S))); cloud.status = "ok"; }
+  catch (e) { cloud.status = "error"; }
+  cloud.busy = false;
+  if (cloud.again) { cloud.again = false; cloudWrite(); }
+}
+async function initCloud() {
+  if (!window.claude || typeof window.claude.use !== "function") return;
+  try {
+    const db = await window.claude.use("db"), user = await window.claude.use("user");
+    if (!db || !user) return;
+    const id = await user.id();
+    if (!id) return;
+    const ref = db.collection("data/users/" + id).doc(DECK.deck_id);
+    cloud.status = "loading";
+    const snap = await Promise.race([ref.get(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000))]);
+    if (snap.metadata && snap.metadata.fromCache && !snap.exists) { cloud.status = "error"; return; }
+    cloud.ref = ref;
+    const remote = snap.exists ? snap.data() : null;
+    if (remote && remote.srs && (remote.updatedAt || 0) > (S.updatedAt || 0)) {
+      S = Object.assign(loadState(), JSON.parse(JSON.stringify(remote)));
+      save(true); applyTheme(); cloud.status = "ok"; route();
+    } else {
+      cloud.status = "ok"; cloudWrite();
+      if (location.hash === "" || location.hash === "#home") route();
+    }
+  } catch (e) { cloud.status = "error"; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && cloud.timer) { clearTimeout(cloud.timer); cloud.timer = null; cloudWrite(); }
+});
 function isoDay(d) { const z = new Date(d.getTime() - d.getTimezoneOffset() * MIN); return z.toISOString().slice(0, 10); }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
 function dayDiff(a, b) { return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / DAY); }
 let S = loadState();
-save();
+save(true);
 
 // ---------------------------------------------------------------------------------------------
 // FSRS-5 (стандартные веса). Повторение: стабильность S (дни), сложность D (1..10), состояния 0 новая / 1 заучивание / 2 повторение / 3 переучивание.
@@ -297,7 +346,8 @@ function viewHome() {
   render(
     el("header", { class: "bar" }, el("h1", { text: DECK.subject + " · подготовка" }),
       el("button", { class: "icon-btn", "aria-label": "Настройки", onclick: () => go("#settings") }, "⚙")),
-    storageOk ? null : el("div", { class: "note bad", text: "Браузер не даёт сохранять прогресс: он пропадёт после закрытия страницы." }),
+    storageOk || cloud.status === "ok" ? null : el("div", { class: "note bad", text: "Браузер не даёт сохранять прогресс: он пропадёт после закрытия страницы." }),
+    cloud.status === "ok" ? el("p", { class: "muted small", text: "Прогресс сохраняется в вашем аккаунте и доступен на других устройствах." }) : null,
     el("div", { class: "panel" },
       el("div", { class: "muted small", text: left > 0 ? "До экзамена " + left + " " + plural(left, "день", "дня", "дней") : left === 0 ? "Экзамен сегодня" : "Дата экзамена прошла — измените её в настройках" }),
       el("div", { class: "row", style: "align-items:flex-end;margin-top:8px" },
@@ -680,13 +730,15 @@ function viewSettings() {
   const perDay = el("select", { "aria-label": "Новых карточек в день" }, [20, 35, 50, 70, 100].map(v => el("option", { value: v, selected: v === S.settings.newPerDay, text: String(v) })));
   const theme = el("select", { "aria-label": "Оформление" }, [["auto", "Как в системе"], ["light", "Светлое"], ["dark", "Тёмное"]].map(([v, l]) => el("option", { value: v, selected: v === S.settings.theme, text: l })));
   const file = el("input", { type: "file", accept: "application/json", class: "hidden" });
+  const importMsg = el("p", { class: "small", style: "color:var(--bad)", role: "status" });
+  let resetArmed = false;
   file.addEventListener("change", () => {
     const f = file.files[0]; if (!f) return;
     f.text().then(txt => {
       const data = JSON.parse(txt);
       if (!data || !data.srs || !data.settings) throw new Error("bad");
       S = Object.assign(loadState(), data); save(); applyTheme(); go("#home");
-    }).catch(() => alert("Не удалось прочитать файл прогресса."));
+    }).catch(() => { importMsg.textContent = "Не удалось прочитать файл прогресса."; });
   });
   render(bar("Настройки"),
     el("div", { class: "stack" },
@@ -702,14 +754,19 @@ function viewSettings() {
     el("h3", { text: "Перенос прогресса" }),
     el("div", { class: "stack" },
       el("button", { class: "btn", onclick: exportProgress }, "Скачать файл прогресса"),
-      el("button", { class: "btn", onclick: () => file.click() }, "Загрузить файл прогресса"), file),
+      el("button", { class: "btn", onclick: ev => copyProgress(ev.currentTarget) }, "Скопировать прогресс"),
+      el("button", { class: "btn", onclick: () => file.click() }, "Загрузить файл прогресса"), file, importMsg),
     el("h3", { text: "Сброс" }),
-    el("button", { class: "btn ghost", style: "color:var(--bad)", onclick: () => {
-      if (!confirm("Стереть весь прогресс по этой колоде?")) return;
+    el("button", { class: "btn ghost", style: "color:var(--bad)", onclick: ev => {
+      if (!resetArmed) { resetArmed = true; ev.currentTarget.textContent = "Точно стереть весь прогресс? Нажмите ещё раз"; return; }
       try { localStorage.removeItem(STORE_KEY); } catch (e) {}
       S = loadState(); save(); go("#home");
     } }, "Стереть прогресс"),
     el("p", { class: "muted small", style: "margin-top:16px", text: DECK.title + ". Источник: " + DECK.source + " Колода v" + DECK.version + ": " + CARDS.length + " карточек, " + PRETESTS.length + " вопросов претеста." }));
+}
+function copyProgress(btn) {
+  const done = ok => { btn.textContent = ok ? "Скопировано — вставьте в файл .json" : "Не удалось скопировать"; };
+  try { navigator.clipboard.writeText(JSON.stringify(S)).then(() => done(true), () => done(false)); } catch (e) { done(false); }
 }
 function exportProgress() {
   const blob = new Blob([JSON.stringify(S)], { type: "application/json" });
@@ -742,6 +799,7 @@ function route() {
 window.addEventListener("hashchange", route);
 applyTheme();
 route();
+initCloud();
 })();
 </script>
 </body>
