@@ -83,7 +83,7 @@
                             <option value="" disabled selected>-- Выберите предмет --</option>
                             <option value="__new__">+ Новый предмет...</option>
                         </select>
-                        <input type="text" id="import-new-subject-input" placeholder="Название предмета, например «Химия»" class="hidden w-full bg-surface-container border border-primary rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs" />
+                        <input type="text" id="import-new-subject-input" placeholder="Название предмета, например «Химия» (можно пропустить — назову по файлу)" class="hidden w-full bg-surface-container border border-primary rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs" />
                     </div>
                 </div>
 
@@ -230,6 +230,24 @@
 
                 </div>
                 </div>
+            </div>
+
+            <!-- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, сразу, без очереди до часов скидки -->
+            <div id="ai-key-card" class="cfg-card shrink-0 hidden">
+                <details>
+                    <summary class="cfg-card-head cursor-pointer"><span class="cfg-card-title">Свой ключ ИИ</span><span class="cfg-hint">необязательно</span></summary>
+                    <p class="cfg-hint">Ключ DeepSeek (или другого API, совместимого с OpenAI): материалы режутся сразу и за ваш счёт — учебник в 450 страниц ≈ 22¢. Ключ хранится зашифрованным и обратно не показывается.</p>
+                    <p id="ai-key-status" class="cfg-hint"></p>
+                    <div class="flex flex-col gap-1.5 mt-1">
+                        <input type="password" id="ai-key-input" autocomplete="off" spellcheck="false" placeholder="Ключ API, например sk-…" aria-label="Ключ API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="url" id="ai-key-base-url" autocomplete="off" placeholder="Адрес API (пусто — DeepSeek)" aria-label="Адрес API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="text" id="ai-key-model" autocomplete="off" placeholder="Модель (пусто — deepseek-flash)" aria-label="Модель" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <div class="flex gap-2">
+                            <button type="button" id="btn-ai-key-save" onclick="saveAiKey()" class="flex-1 border border-primary text-primary hover:bg-primary/10 py-2 rounded-xl text-xs font-bold">Проверить и сохранить</button>
+                            <button type="button" id="btn-ai-key-delete" onclick="deleteAiKey()" class="hidden border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 py-2 px-3 rounded-xl text-xs">Удалить</button>
+                        </div>
+                    </div>
+                </details>
             </div>
 
                 <div class="flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">

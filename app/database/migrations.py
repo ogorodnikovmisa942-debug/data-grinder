@@ -178,5 +178,16 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN cache_hit_tokens INTEGER NOT NULL DEFAULT 0"))
         if columns_tel and "cost_usd" not in columns_tel:
             await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN cost_usd FLOAT NOT NULL DEFAULT 0"))
+        if columns_tel and "stage" not in columns_tel:
+            await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN stage VARCHAR(24)"))
+        if columns_tel and "paid_by" not in columns_tel:
+            await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN paid_by VARCHAR(8)"))
+
+        # Свой ключ ИИ пользователя
+        res_us = await db.execute(text("PRAGMA table_info(user_settings)"))
+        columns_us = [row[1] for row in res_us.fetchall()]
+        for col, ddl in (("ai_key_enc", "TEXT"), ("ai_base_url", "VARCHAR(200)"), ("ai_model", "VARCHAR(64)")):
+            if columns_us and col not in columns_us:
+                await db.execute(text(f"ALTER TABLE user_settings ADD COLUMN {col} {ddl}"))
 
         await db.commit()

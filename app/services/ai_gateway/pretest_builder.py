@@ -176,10 +176,18 @@ async def _call(prompt: str, max_tokens: int, label: str, calls_log: list, tempe
     """Один запрос с системным промптом предтеста; расход пишется в общий журнал вызовов курса."""
     from . import path_builder as pb
     from .client import LLMCallError
+    from . import routing
+    # Тот же выбор модели, что у остальных этапов нарезки: свой ключ пользователя — его поставщиком, ярус по этапу.
+    provider, stage_model = routing.route(label)
+    extra: dict = {}
+    if provider is not None:
+        extra["provider"] = provider
+    if stage_model:
+        extra["model"] = stage_model
     started = time.time()
     try:
         res, meta = await pb._get_call_deepseek()(prompt, system_instruction=PRETEST_SYSTEM_PROMPT, max_tokens=max_tokens,
-                                                  timeout=pb.LLM_TIMEOUT_S, temperature=temperature)
+                                                  timeout=pb.LLM_TIMEOUT_S, temperature=temperature, **extra)
     except LLMCallError as e:
         pb._log_call(calls_log, label, started, e.meta, error=str(e)[:200])
         raise

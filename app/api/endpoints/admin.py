@@ -6,13 +6,14 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import text, select, update, delete, func, or_
+from sqlalchemy import Integer, text, select, update, delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 import json
 import secrets
 from pathlib import Path
 from typing import Optional
 from app.core.config import settings
+from app.services.ai_gateway.routing import price_table, routing_table
 from app.database.session import get_db
 from app.database.models import UserSession, UserSetting, AiTelemetryLog, InviteCode, Card, ReviewLog, Phrase, utc_now
 from app.api.endpoints.management import save_cards_to_database, append_or_sync_cards_to_database
@@ -760,7 +761,10 @@ async def get_ai_provider_status(
             "base_url": settings.DEEPSEEK_BASE_URL,
             "has_key": active_has_key,
             "key_masked": mask_key(settings.DEEPSEEK_API_KEY)
-        }
+        },
+        # Модели по этапам нарезки и цены (ai_gateway/routing.py): что меняется переменными AI_MODEL_CHEAP, AI_STAGE_TIERS, AI_MODEL_PRICES
+        "routing": routing_table(),
+        "prices": price_table(),
     }
 
 
@@ -811,3 +815,31 @@ async def regenerate_obvious_pretests(
     if calls:
         await _record_path_calls("pretest-regenerate", "admin", calls)
     return {"status": "success", **report, "cost_usd": round(sum(c.get("cost_usd", 0.0) for c in calls), 6)}
+
+
+@router.get("/ai-models-report")
+async def ai_models_report(
+    days: int = Query(30, ge=1, le=365),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Расход нарезки по этапам и моделям за days дней: сравнить дешёвую модель с основной по цене, сбоям и обрезанным ответам.
+    paid_by=user — вызовы на ключах пользователей (не расход владельца); stage=cache — нарезки, взятые из кэша (расход 0)."""
+    from datetime import timedelta
+    since = utc_now() - timedelta(days=days)
+    rows = (await db.execute(
+        select(AiTelemetryLog.stage, AiTelemetryLog.model_resolved, AiTelemetryLog.paid_by,
+               func.count(AiTelemetryLog.id), func.sum(AiTelemetryLog.cost_usd),
+               func.sum(AiTelemetryLog.prompt_tokens), func.sum(AiTelemetryLog.cache_hit_tokens),
+               func.sum(AiTelemetryLog.completion_tokens),
+               func.sum(func.cast(AiTelemetryLog.status == "failed", Integer)),
+               func.sum(func.cast(AiTelemetryLog.is_truncated, Integer)))
+        .where(AiTelemetryLog.created_at >= since)
+        .group_by(AiTelemetryLog.stage, AiTelemetryLog.model_resolved, AiTelemetryLog.paid_by)
+        .order_by(func.sum(AiTelemetryLog.cost_usd).desc())
+    )).all()
+    return {"status": "success", "days": days, "routing": routing_table(), "prices": price_table(), "rows": [
+        {"stage": r[0] or "?", "model": r[1], "paid_by": r[2] or "owner", "calls": int(r[3] or 0),
+         "cost_usd": round(float(r[4] or 0.0), 6), "prompt_tokens": int(r[5] or 0), "cache_hit_tokens": int(r[6] or 0),
+         "completion_tokens": int(r[7] or 0), "failed": int(r[8] or 0), "truncated": int(r[9] or 0)}
+        for r in rows]}

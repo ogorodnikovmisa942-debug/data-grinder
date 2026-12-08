@@ -41,6 +41,7 @@ from . import coverage
 from . import card_quality
 from . import glossary
 from . import source_profile
+from . import routing
 from .budget import Budget
 from .pretest_builder import build_pretests
 
@@ -565,6 +566,9 @@ def _log_call(calls_log: list, label: str, started: float, meta: dict, error: st
         "finish_reason": meta.get("finish_reason"),
         "is_truncated": meta.get("is_truncated", False),
         "model": meta.get("model_resolved"),
+        "model_requested": meta.get("model_requested"),
+        "stage": routing.stage_of(label),
+        "paid_by": "user" if routing.user_provider() else "owner",
         "error": error,
         "raw_head": meta.get("raw_head"),
         "raw_tail": meta.get("raw_tail"),
@@ -575,12 +579,20 @@ async def _call(user_prompt: str, max_tokens: int, label: str, calls_log: list, 
                 thinking: bool = False) -> dict:
     from .client import LLMCallError, LLMTransientError, MODEL_FALLBACK
     last_err: Exception | None = None
+    # Модель по этапу (routing.py): механические этапы — дешёвым ярусом, свой ключ пользователя — его моделью.
+    # По умолчанию (дешёвая модель не задана) ничего не передаётся: вызов как раньше.
+    provider, stage_model = routing.route(label)
+    fallback_ok = (provider or routing.current_provider()).is_deepseek     # страховочная pro есть только у DeepSeek
     for attempt in range(HANG_RETRIES + 1):
         started = time.time()
         extra: dict = {}
         if thinking:
             extra["thinking"] = True
-        if attempt == HANG_RETRIES and HANG_RETRIES > 0 and not isinstance(last_err, LLMTransientError):
+        if provider is not None:
+            extra["provider"] = provider
+        if stage_model:
+            extra["model"] = stage_model
+        if attempt == HANG_RETRIES and HANG_RETRIES > 0 and not isinstance(last_err, LLMTransientError) and fallback_ok:
             extra["model"] = MODEL_FALLBACK   # две попытки основной моделью не прошли (зависание) — страхуемся
             # При 429/5xx переходить на pro не нужно: он в 3–7 раз дороже, а перегружен поставщик, не модель
         try:
