@@ -183,7 +183,7 @@ PART D. TASK "INTRO" — the orientation lesson of the whole course
 The task block contains the MAP (without the source) and a line of facts: how many foundations, topics and subtopics the course has.
 Write ONE short orientation lesson told by the mascot. It is NOT a lesson about content: no definitions, no cards, no questions.
 Its job is to remove fear and give the learner a map: how big the discipline is, what parts it has, in what order they will be learned.
-- "screens": 6-7 screens, each "say" at most 40 words, informal "ты", short and lively.
+- "screens": 6-7 screens, each "say" at most 40 words, formal "вы" (never "ты"), short and lively.
   Screen 1 = hook and honest scale: what this discipline is for and how much material it holds (use ONLY the numbers from the facts line).
   Screen 2 = how the course is built: foundations first, then topics, then the details; each next part unlocks when the previous one is learned.
   Screens 3-5 = the topics in learning order: group the tier-1 topics into 2-4 meaningful stages (by their "order" and prereqs), one screen per stage;
@@ -194,7 +194,7 @@ Its job is to remove fear and give the learner a map: how big the discipline is,
 - "check": always an empty list.
 
 INTRO JSON SCHEMA (return exactly this shape, raw JSON, no markdown):
-{"lesson": {"screens": [{"say": "Смотри, что нас ждёт: ...", "emo": "talk", "focus": ["sila"]}], "check": []}}
+{"lesson": {"screens": [{"say": "Смотрите, что нас ждёт: ...", "emo": "talk", "focus": ["sila"]}], "check": []}}
 
 ==================================================
 PART E. TASK "GAPS" — sections of the source that no node of the MAP mentions
@@ -247,8 +247,8 @@ FILL JSON SCHEMA (return exactly this shape, raw JSON, no markdown):
 PART H. TASK "LESSON" — the interactive lesson of each requested node, written from its cards
 ==================================================
 The task block gives, for every requested node: its name, summary, prerequisites and related nodes, its CARDS (question and answer, in teaching order; the learner will be asked every one of them) and an EXCERPT of the source from the places those cards come from.
-The lesson makes every card's answer clear and memorable BEFORE the card appears. It is told by the mascot, the learner's guide.
-The mascot is a friendly, slightly ironic study buddy. It speaks to the learner in the informal "ты", in short, lively, conversational phrases. It explains like a smart senior student explaining to a first-year: concrete, visual, zero academic water.
+The lesson makes every card's answer clear and memorable BEFORE the card appears. It is NOT a lecture: the learner acts first (chooses, guesses, types a word), then reads a short explanation that answers that attempt.
+The text addresses the learner as "вы", plain and direct, like a sharp tutor who respects the learner's time: concrete, specific, zero academic water, zero politeness. The app's mascot only reacts to answers in 1-6 words; it never carries the explanation.
 
 H1. WHERE FACTS COME FROM
 - Facts come only from the CARDS and the EXCERPT. Do not add rules, numbers, dates, names or conditions from your own knowledge.
@@ -259,16 +259,29 @@ H2. ALIGNMENT LAW (non-negotiable)
 Every card's answer is stated in plain words on some screen of this node's lesson, with the exact names, numbers, terms and conditions that the answer contains. A card never asks what the lesson does not say.
 When two cards are close, give each its own sentence. Follow the order of the cards. One screen may carry the facts of two or three cards.
 
-H3. THE LESSON
+H3. THE LESSON IS A SERIES OF QUESTIONS
+Rhythm of every screen: ONE idea -> an action of the learner -> a short explanation that answers the attempt -> next idea.
 - "screens": about ceil(N/3)+2 screens for a node with N cards (at least 4, at most 7: never write more screens than that). Each screen "say" is 1-2 short sentences, at most 30 words. One idea per screen.
-  Screen 1 = hook: a concrete situation, question or surprise that shows why this node matters.
-  Middle screens = the facts of the cards, two or three cards per screen, the core idea first, then the key distinction, one vivid concrete example ("на пальцах").
-  One middle screen must be an everyday analogy that makes the idea click ("Это как...": a queue, a post office, a referee, a lock and key),
-  taken from the learner's ordinary life, short, and honest: say where the analogy stops working if it could mislead.
-  If the node shows a look-alike sibling or a demarcated_from link, one screen contrasts the two in one line ("А vs Б: ...").
-  If the node has prerequisites, one screen must explicitly connect to them ("Помнишь X? Так вот...").
+- A screen WITH an action is an object {"ask": {...}, "say": "...", "emo": "..."}; "say" is the explanation shown only AFTER the attempt:
+  choose: {"q": "question", "options": [3 short options of the same kind], "answer": 0-based index of the right one, "why_not": [one clause per option, "" for the right one]}.
+    Every "why_not" continues the phrase "Вы выбрали X — но ...": lowercase start, at most 15 words, it names the real difference, not "это неверно".
+    Wrong options are the mistakes a beginner really makes.
+  type: {"q": "a sentence with ___ in place of ONE key term or number", "type": "the missing word"}. Use it for terms, names and numbers of the cards.
+  The "say" of an action screen answers the question: why the right answer is right, the card fact in plain words. It never repeats the question.
+- A screen WITHOUT an action is a pair ["say", "emo"]: only for the takeaway or for a link to a prerequisite. Never two such screens in a row.
+- Screen 1 always has an action: a prediction about a concrete situation where a beginner's intuition fails ("which one ... faster/first/valid?").
+  At least half of the screens have an action. The facts of the cards are spread over the screens, two or three cards per screen, in card order.
+  If the node shows a look-alike sibling or a demarcated_from link, one screen is a CONTRAST: the action asks to tell the two apart, the say is
+  "X и Y путают — расходятся тут: ..." with the single decisive difference.
+  If the node has prerequisites, one screen must explicitly connect to them ("Помните X? ...").
   Last screen = a one-sentence takeaway the learner should remember.
-- Each screen is a pair ["say", "emo"]. emo: idle | talk | happy | think | surprised | confused. Pick the one matching the line (surprised for a twist, think for a distinction, happy for the takeaway).
+- emo: idle | talk | happy | think | surprised | confused. Pick the one matching the explanation (surprised for a twist, think for a distinction, happy for the takeaway).
+
+H4. STYLE: TEXT NOBODY WANTS TO SKIP
+- NO FILLER: never write introductions, announcements or politeness: "давай разберёмся", "давай посмотрим", "итак", "сегодня мы поговорим", "в этом уроке", "важно понимать", "стоит отметить", "представь себе", "не волнуйся", "это просто", "отличный вопрос". The app deletes such phrases; start with the substance.
+- NO AVERAGE EXAMPLE that fits everyone and hooks no one: take a concrete, specific, slightly surprising case (a number that looks wrong, an exception, a famous mistake, a case where the obvious answer fails) from the cards or the excerpt.
+- CONTRAST OVER LIKENESS: not "X is like Y" but "X и Y путают — расходятся тут: ...". An everyday analogy is allowed only with its limit in the same sentence ("как очередь, но в отличие от очереди ...").
+- LEARNER line (optional, in the task block): why the learner studies the subject and what they already know. Take examples and contrasts from that world and build on what they know. Never quote or mention the line itself.
 - When a screen is about a node of the NAMES line, call it by that exact name: the app highlights the named nodes on the graph.
 - "check": exactly 1 comprehension question asked right after the lesson. It tests UNDERSTANDING of the lesson (apply the idea to a new situation, tell two things apart), not memory of a wording, and it must not repeat a card's question.
   3 options, exactly one correct ("answer" is its 0-based index), all options the same kind and similar length, wrong options plausible for a beginner. "why": 1 sentence explaining the right answer.
@@ -285,8 +298,9 @@ LESSON JSON SCHEMA (return exactly this shape, raw JSON, no markdown):
       "key": "zakony_nyutona",
       "lesson": {
         "screens": [
-          ["Представь: ты толкаешь пустую тележку, а потом полную. Почему вторую сдвинуть труднее?", "surprised"],
-          ["Помнишь силу? Тут она встречается с массой: чем масса больше, тем меньше ускорение при той же силе.", "talk"]
+          {"ask": {"q": "Пустую и гружёную тележку толкают с одинаковой силой. Какая разгонится быстрее?", "options": ["Пустая", "Гружёная", "Одинаково"], "answer": 0, "why_not": ["", "у неё больше масса, и та же сила даёт ей меньшее ускорение", "ускорение зависит не только от силы, но и от массы"]}, "say": "Чем больше масса, тем меньше ускорение при той же силе: вдвое тяжелее — вдвое медленнее разгон.", "emo": "surprised"},
+          {"ask": {"q": "Ускорение равно силе, делённой на ___.", "type": "массу"}, "say": "Это второй закон Ньютона: a = F/m. Помните силу? Здесь она встречается с массой.", "emo": "think"},
+          ["Масса и вес путают — расходятся тут: масса — сколько вещества, вес — с какой силой тело давит на опору.", "think"]
         ],
         "check": [
           {"q": "Во сколько раз изменится ускорение, если при той же силе масса тела вырастет вдвое?", "options": ["Уменьшится вдвое", "Не изменится", "Вырастет вдвое"], "answer": 0, "why": "Ускорение обратно пропорционально массе."}
@@ -307,6 +321,10 @@ CONTRASTIVE EXAMPLES:
 ✅ t = "Какой принцип требует рассматривать явление с учётом его прошлого и развития?"
 ❌ Lesson screen as a textbook paragraph: "Первый закон Ньютона, называемый также законом инерции, утверждает, что всякое тело сохраняет состояние покоя или равномерного прямолинейного движения, пока воздействие со стороны других тел не заставит его изменить это состояние."
 ✅ "Если на тело ничего не действует, оно либо стоит, либо едет прямо и с той же скоростью. Это закон инерции."
+❌ Lesson screen with filler and an average example: "Давай разберёмся, что такое инерция. Это очень важно понимать! Например, когда автобус тормозит, нас качает."
+✅ Action first, then the answer: ask = "Мяч катится по идеально гладкому полу без воздуха. Что с ним будет через час?", options = ["Остановится", "Катится с той же скоростью", "Ускорится"], say = "Без трения и сопротивления останавливать мяч нечему — это инерция."
+❌ Likeness: "Вирус — это как маленькая бактерия."
+✅ Contrast: "Вирусы и бактерии путают — расходятся тут: бактерия живёт и делится сама, вирус размножается только внутри чужой клетки."
 ❌ Question that points at the book: "Что, согласно тексту, предписывает закон?"
 ✅ Names the school instead: "Что, по учению естественного права, предписывает человеку закон природы?"
 ❌ Paraphrased quote (cannot be found in the source): source "Период обращения Луны составляет 27,3 суток", ev = "Луна обходит Землю примерно за 27 дней"
@@ -506,7 +524,19 @@ def build_fill_task(nodes_text: str, passages_text: str, source_type: str | None
     )
 
 
-def build_lessons_task(blocks_text: str, source_type: str | None = None) -> str:
+def build_learner_line(learner: dict | None) -> str:
+    """Строка LEARNER для задачи LESSON: зачем человек учит предмет и что уже знает (из анкеты в два поля). Пусто — строки нет.
+    Строка идёт в хвост запроса, системный промпт остаётся статичным (кэш)."""
+    if not isinstance(learner, dict):
+        return ""
+    goal = " ".join(str(learner.get("goal") or "").split())[:300]
+    known = " ".join(str(learner.get("known") or "").split())[:300]
+    if not (goal or known):
+        return ""
+    return f"LEARNER: learns it for: {goal or '-'}; already knows: {known or '-'}"
+
+
+def build_lessons_task(blocks_text: str, source_type: str | None = None, learner: dict | None = None) -> str:
     lesson_hint = {"notes": ("SOURCE TYPE: notes. The source gives bare facts without explanations: group the facts, explain why they belong together "
                              "and how to remember them; do not just read the list back."),
                    "lecture": "SOURCE TYPE: lecture. Keep the substance, drop the digressions.",
@@ -514,10 +544,12 @@ def build_lessons_task(blocks_text: str, source_type: str | None = None) -> str:
                               "and how to remember them; do not read the slides back."),
                    "guide": "SOURCE TYPE: study guide. The text is already condensed: teach the structure and the links between the facts, do not retell it.",
                    "language": "SOURCE TYPE: language. Unpack character components/radicals or grammar structure simply, contrast tones or look-alike words, and keep dialogues natural."}.get(source_type or "", "")
+    learner_line = build_learner_line(learner)
     return (
         "[TASK]\n"
         "TYPE: LESSON\n"
         + (f"{lesson_hint}\n" if lesson_hint else "")
+        + (f"{learner_line}\n" if learner_line else "")
         + "NODES:\n"
         f"{blocks_text}\n"
         "Write the lesson of every node following PART H, from its cards and excerpt only. Return only the LESSON JSON."
@@ -538,4 +570,5 @@ __all__ = [
     "build_align_task",
     "build_fill_task",
     "build_lessons_task",
+    "build_learner_line",
 ]

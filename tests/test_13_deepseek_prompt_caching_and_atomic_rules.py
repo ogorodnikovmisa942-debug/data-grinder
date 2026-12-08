@@ -275,3 +275,14 @@ class TestPromptCachingAndAtomicRules(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+def test_prompts_address_learner_formally():
+    """Промпты не велят обращаться к ученику на «ты»."""
+    from app.services.ai_gateway import answer_judge, path_prompts
+    for mod in (answer_judge, path_prompts):
+        for name, val in vars(mod).items():
+            if isinstance(val, str) and len(val) > 200:
+                assert 'informal' not in val, (mod.__name__, name)
+                assert 'as "ты"' not in val and 'informal "ты"' not in val, (mod.__name__, name)
+                assert 'Смотри,' not in val and 'Помнишь' not in val, (mod.__name__, name)

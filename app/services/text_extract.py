@@ -205,7 +205,25 @@ def strip_page_furniture(pages: list[str]) -> list[str]:
     return ["\n".join(trim(lines, lambda line: page_no(line) or key(line) in furniture)) for lines in split]
 
 
-_WRAP_HYPHEN = re.compile(r"(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_])")
+_WRAP_HYPHEN = re.compile(r"([^\W\d_]+)-[ \t]*\n[ \t]*(?=([^\W\d_]))")
+# Дефис остаётся, если он часть слова: «Санкт-Петербург», «научно-технический», «пол-литра»
+_COMPOUND_WORDS = frozenset("пол санкт вице экс обер лейб штаб унтер контр премьер генерал лейтенант северо юго восточно западно "
+                            "научно социально".split())
+_COMPOUND_END = re.compile(r"(?:ьно|чно|ско|цко|зко|нно|ико)$")
+
+
+def _unwrap_hyphen(m: "re.Match") -> str:
+    head, nxt = m.group(1), m.group(2)
+    low = head.lower()
+    if nxt.isupper() or low in _COMPOUND_WORDS or (len(low) >= 5 and _COMPOUND_END.search(low)):
+        return f"{head}-"
+    return head
+
+
+def join_wrapped_hyphens(text: str) -> str:
+    return _WRAP_HYPHEN.sub(_unwrap_hyphen, text or "")
+
+
 WRAPPED_LINE_MIN = 45      # строка короче — не перенос, а пункт списка, строка словаря или стих
 
 
@@ -213,7 +231,7 @@ def clean_source_text(text: str) -> str:
     """Склейка вёрстки PDF перед нарезкой: переносы слов, строки абзаца, неразрывные и мягкие пробелы.
     Меньше токенов на чтение книги (≈5%), и цитаты карточек находятся в тексте целиком. Списки и короткие строки не склеиваются."""
     text = (text or "").replace("\r\n", "\n").replace("\xa0", " ").replace("­", "")
-    text = _WRAP_HYPHEN.sub("", text)
+    text = join_wrapped_hyphens(text)
     text = re.sub(r"[ \t]+", " ", text)
     out: list[str] = []
     for line in text.split("\n"):

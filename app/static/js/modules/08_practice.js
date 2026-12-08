@@ -13,10 +13,10 @@ let currentPracticeSubject = '';
 let practiceStreak = 0;
 
 const PRACTICE_CAT_INTRO = {
-    recall: 'Варианты похожи — выбирай внимательно.',
+    recall: 'Варианты похожи — выбирайте внимательно.',
     situational: 'Разберём ситуацию: какое правило здесь работает?',
     relation: 'Как связаны эти темы?',
-    check: 'Вопрос из урока — помнишь, о чём мы говорили?'
+    check: 'Вопрос из урока — помните, о чём мы говорили?'
 };
 // Меньше заданий — это не тест, а угадайка
 const PRACTICE_MIN_ITEMS = 4;
@@ -87,7 +87,7 @@ window.startPracticeSession = async function(customSub) {
 
         // Тест собирается только из выученного: пройденные уроки и их выученные карточки
         if (!practiceItems || practiceItems.length < PRACTICE_MIN_ITEMS) {
-            alert("Тест собирается только из того, что ты уже выучил. Пройди ещё тему и выучи её карточки — тогда будет из чего собрать практику.");
+            alert("Тест собирается только из того, что вы уже выучили. Пройдите ещё тему и выучите её карточки — тогда будет из чего собрать практику.");
             closePracticeModal();
             return;
         }
@@ -125,14 +125,14 @@ function renderPracticeQuestion() {
     if (typeBadge) {
         const typeConfigs = {
             'situational': { icon: 'psychology', label: 'СИТУАЦИОННЫЙ КЕЙС' },
-            'recall': { icon: 'quiz', label: 'ВСПОМНИ ОТВЕТ' },
+            'recall': { icon: 'quiz', label: 'ВСПОМНИТЕ ОТВЕТ' },
             'relation': { icon: 'hub', label: 'СВЯЗЬ ТЕМ' },
             'check': { icon: 'school', label: 'ВОПРОС ИЗ УРОКА' },
             'contrast_pair': { icon: 'compare_arrows', label: 'КОНТРАСТНАЯ ПАРА' },
             'slot_filling': { icon: 'edit_note', label: 'ЗАПОЛНЕНИЕ ПРОПУСКА' },
             'conceptual': { icon: 'quiz', label: 'ТЕСТОВЫЙ ВОПРОС' },
             'taxonomy': { icon: 'account_tree', label: 'КЛАССИФИКАЦИЯ' },
-            'open_recall': { icon: 'edit_note', label: 'ВПИШИ ОТВЕТ' }
+            'open_recall': { icon: 'edit_note', label: 'ВПИШИТЕ ОТВЕТ' }
         };
         const cfg = typeConfigs[item.type] || { icon: 'quiz', label: 'ПРАКТИЧЕСКИЙ ТЕСТ' };
         typeBadge.innerHTML = `<span class="material-symbols-outlined text-[13px]">${cfg.icon}</span><span>${cfg.label}</span>`;
@@ -144,7 +144,7 @@ function renderPracticeQuestion() {
 
     // Кот объявляет задание; на первом — напоминает, что ошибаться здесь нормально
     const isOpenItem = !item.options || item.options.length === 0;
-    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напиши ответ своими словами, вариантов не будет.' : 'Выбери верный вариант.');
+    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напишите ответ своими словами, вариантов не будет.' : 'Выберите верный вариант.');
     practiceCat('think', practiceCurrentIndex === 0 && !isRetrySession
         ? `Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально. ${catLine}`
         : (isRetrySession ? `Работа над ошибками. ${catLine}` : catLine));
@@ -367,15 +367,15 @@ function showPracticeFinish() {
     let finishEmo = 'happy';
     if (msgEl) {
         if (isRetrySession) {
-            msgEl.textContent = "Ошибки разобраны — теперь эти различия твои.";
+            msgEl.textContent = "Ошибки разобраны — теперь эти различия за вами.";
         } else if (percent >= 80) {
-            msgEl.textContent = "Отлично различаешь похожее. Мур!";
+            msgEl.textContent = "Отлично различаете похожее. Мур!";
             finishEmo = 'proud';
         } else if (percent >= 50) {
             msgEl.textContent = "Неплохо! Ошибки — это как раз то, что стоит разобрать ещё раз.";
             finishEmo = 'think';
         } else {
-            msgEl.textContent = "Пока путается — это нормально. Разбери ошибки, и в следующий раз будет легче.";
+            msgEl.textContent = "Пока путается — это нормально. Разберите ошибки, и в следующий раз будет легче.";
             finishEmo = 'confused';
         }
     }

@@ -14,11 +14,11 @@ import re
 from sqlalchemy import select, delete, func, case, or_, update
 
 from app.core.timeutil import user_day_start, get_user_timezone, local_now, streak_days
-from app.services.graph_service import get_all_subject_aliases
+from app.services.graph_service import get_all_subject_aliases, normalize_subject
 
 from app.database.models import (
     Card, Phrase, ReviewLog, PracticeItem, PracticeSessionLog, KnowledgeNode, KnowledgeEdge, NodeProgress,
-    GenerationJob, UserSetting, Source, ExamTicket, utc_now,
+    GenerationJob, UserSetting, Source, ExamTicket, PretestAttempt, utc_now,
 )
 from app.services.ai_gateway.coverage import stems
 from app.services.ai_gateway.source_profile import SUPPLEMENT_MIN_CARDS
@@ -54,10 +54,6 @@ def merge_facts(existing, new: list[str], source_id: int | None) -> list[dict]:
     return out
 
 
-def normalize_subject(subject: str) -> str:
-    return (subject or "").strip().lower() or "general"
-
-
 async def generated_path_stats(db, user_id: str, subject: str) -> dict:
     """Что будет заменено повторной нарезкой: сгенерированные карточки (node_id задан) и их повторения."""
     card_ids = select(Card.id).where(Card.user_id == user_id, Card.subject == subject, Card.node_id.isnot(None))
@@ -80,6 +76,7 @@ async def wipe_subject(db, user_id: str, subject: str, only_generated: bool = Fa
     node_ids = select(KnowledgeNode.id).where(KnowledgeNode.user_id == user_id, KnowledgeNode.subject == subject)
     await db.execute(delete(ReviewLog).where(ReviewLog.card_id.in_(card_ids)))
     await db.execute(delete(NodeProgress).where(NodeProgress.node_id.in_(node_ids)))
+    await db.execute(delete(PretestAttempt).where(PretestAttempt.node_id.in_(node_ids)))
     await db.execute(delete(PracticeItem).where(PracticeItem.user_id == user_id, PracticeItem.subject == subject))
     await db.execute(delete(Card).where(*card_filter))
     if only_generated:
@@ -114,6 +111,20 @@ async def find_duplicate_source(db, user_id: str, subject: str, text_hash: str) 
         select(Source).where(Source.user_id == user_id, Source.subject == normalize_subject(subject), Source.text_hash == text_hash)
         .order_by(Source.id.desc()).limit(1)
     )).scalar_one_or_none()
+
+
+DECK_SOURCE_KIND = "deck"
+
+
+async def subject_from_deck(db, user_id: str, subject: str) -> bool:
+    """Предмет пришёл из готовой/загруженной колоды (без ИИ): у такого курса уже есть цель и содержание, вопросы
+    «зачем учите» и «что уже знаете» перед первым уроком не нужны. Колоды старой загрузки узнаём по материалу без текста и затрат."""
+    row = (await db.execute(
+        select(Source.id).where(
+            Source.user_id == user_id, Source.subject == normalize_subject(subject),
+            or_(Source.kind == DECK_SOURCE_KIND, (Source.chars == 0) & (Source.cost_usd == 0))).limit(1)
+    )).first()
+    return row is not None
 
 
 async def source_reviews(db, source_id: int) -> int:
@@ -165,6 +176,7 @@ async def delete_source(db, user_id: str, subject: str, source_id: int) -> dict 
 
     await db.execute(delete(ReviewLog).where(ReviewLog.card_id.in_(card_ids)))
     await db.execute(delete(NodeProgress).where(NodeProgress.node_id.in_(node_ids)))
+    await db.execute(delete(PretestAttempt).where(PretestAttempt.node_id.in_(node_ids)))
     await db.execute(delete(PracticeItem).where(PracticeItem.user_id == user_id, PracticeItem.node_id.in_(node_ids)))
     await db.execute(delete(Card).where(Card.user_id == user_id, or_(Card.source_id == source_id, Card.node_id.in_(node_ids))))
     has_cards = select(Card.phrase_id).where(Card.user_id == user_id, Card.phrase_id.isnot(None))
@@ -305,6 +317,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                     order_idx=n["order"] + order_offset, summary=n["summary"], source_hint=n["src"], lesson=pack["lesson"],
                     lesson_status="ready", kind="core", source_id=source.id, created_at=now,
                     facts=merge_facts(None, facts_by_key.get(n["key"]), source.id) or None,
+                    pretest=pack.get("pretest"),
                 )
                 db.add(row)
                 supplement_rows[n["key"]] = row
@@ -329,6 +342,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
             facts=merge_facts(None, facts_by_key.get(n["key"]), source.id) or None,
             kind=n.get("kind") or "core",
             source_id=source.id,
+            pretest=(packs.get(n["key"]) or {}).get("pretest"),
             created_at=now,
         )
         db.add(row)
@@ -375,7 +389,7 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                 difficulty=DIFFICULTY_BY_TIER.get(c.get("initial_difficulty_tier"), 5.5),
                 stability=1.0,
                 state=0,
-                content_type="text",
+                content_type=c.get("content_type") or "text",
                 organ_slug=node_rows[n["key"]].node_key,
                 layer=c.get("layer", 1),
                 topological_rank=rank,
@@ -383,6 +397,8 @@ async def save_learning_path(db, user_id: str, subject: str, result: dict, *, so
                 source_id=source.id,
                 answer_type=c.get("answer_type"),
                 distractors=c.get("distractors"),
+                key_points=c.get("key_points") or None,   # тезисы для проверки письменного ответа (готовые колоды)
+                change_id=(str(c["change_id"])[:40] if c.get("change_id") else None),   # «⚡ изменилось» (готовые колоды)
                 next_review=now,
             ))
             cards_created += 1
@@ -413,7 +429,7 @@ async def _path_plan(db, user_id: str, subject: str) -> dict:
     """Сколько новых карточек осталось и за сколько дней путь будет пройден при текущем дневном лимите."""
     from math import ceil
     left = (await db.execute(
-        select(func.count(Card.id)).where(Card.user_id == user_id, Card.subject == subject, Card.state == 0)
+        select(func.count(Card.id)).where(Card.user_id == user_id, Card.subject == subject, Card.state == 0, Card.is_suspended.isnot(True))
     )).scalar() or 0
     setting = (await db.execute(select(UserSetting).where(UserSetting.user_id == user_id))).scalar_one_or_none()
     limit = setting.daily_limit if setting and setting.daily_limit else 10
@@ -444,7 +460,7 @@ async def get_path_state(db, user_id: str, subject: str) -> dict:
     # «Не вспомнил» освоением не считается: иначе путь можно пройти, ничего не зная.
     totals = dict((await db.execute(
         select(Card.node_id, func.count(Card.id))
-        .where(Card.user_id == user_id, Card.subject == subject, Card.node_id.isnot(None))
+        .where(Card.user_id == user_id, Card.subject == subject, Card.node_id.isnot(None), Card.is_suspended.isnot(True))
         .group_by(Card.node_id)
     )).all())
     recalled = dict((await db.execute(
@@ -541,6 +557,8 @@ async def complete_lesson(db, user_id: str, node_id: int, checkpoint_score: int)
         return progress
     if first_completion:
         await _apply_checkpoint_to_cards(db, user_id, node_id, checkpoint_score)
+        from app.services.pretest import apply_hypercorrection_flags
+        await apply_hypercorrection_flags(db, user_id, node_id)
     progress.checkpoint_score = max(progress.checkpoint_score or 0, checkpoint_score)
     progress.lesson_done_at = progress.lesson_done_at or utc_now()
     return progress
@@ -671,7 +689,7 @@ async def get_day_plan(db, user_id: str, subject: str) -> dict:
     row = (await db.execute(
         select(Card.node_id, KnowledgeNode.name, func.count(Card.id))
         .join(KnowledgeNode, Card.node_id == KnowledgeNode.id)
-        .where(Card.user_id == user_id, Card.subject == subject, Card.state == 0,
+        .where(Card.user_id == user_id, Card.subject == subject, Card.state == 0, Card.is_suspended.isnot(True),
                Card.node_id.in_(unlocked_node_ids_subquery(user_id)))
         .group_by(Card.node_id, KnowledgeNode.name, KnowledgeNode.tier, KnowledgeNode.order_idx)
         .order_by(KnowledgeNode.tier, KnowledgeNode.order_idx)
@@ -749,7 +767,7 @@ async def next_path_step(db, user_id: str, subject: str, done: list[str], scope:
         return await next_exam_step(db, user_id, subject, done, extra)
     used = {t: done.count(t) for t in RUN_STEP_LIMITS}
     now = utc_now()
-    base = [Card.user_id == user_id, Card.subject == subject]
+    base = [Card.user_id == user_id, Card.subject == subject, Card.is_suspended.isnot(True)]
     topic = scope == "topic"
 
     # 0. Вводный урок курса: один раз, самым первым шагом (масштаб, разделы и порядок — до первой темы)

@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TELEGRAM_BOT_TOKEN: "123456:TEST_dummy"
+      ADMIN_TOKEN: "test_admin_dummy"
+      DATABASE_URL: "sqlite+aiosqlite:///./ci_test.db"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt greenlet
+      - name: Frontend bundle is up to date and valid
+        run: |
+          python scripts/build_frontend.py
+          node --check app/static/js/app.js
+          git diff --exit-code -- app/static/js/app.js app/static/index.html || (echo "Пересоберите фронтенд: python scripts/build_frontend.py" && exit 1)
+      - name: Migrations apply on an empty database (single head)
+        run: |
+          test "$(alembic heads | wc -l)" = "1"
+          DATABASE_URL=sqlite+aiosqlite:///./ci_migrate.db alembic upgrade head
+      - name: Tests
+        run: python -m pytest -q -p no:cacheprovider

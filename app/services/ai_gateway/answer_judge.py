@@ -15,11 +15,11 @@ JUDGE_SYSTEM_PROMPT = """ROLE: You are a strict but fair examiner. You compare a
 TASK
 - Judge by MEANING, not by wording: a point counts as covered if the student says the same thing in other words. A point with a wrong fact, a wrong number or the opposite meaning is WRONG, not covered.
 - Use only the reference points. Do not add requirements from your own knowledge. If the student adds correct extra material, ignore it; if he adds something that contradicts the reference, list it under "wrong".
-- Write every sentence of your feedback in Russian, short and concrete, addressed to the student as "ты".
+- Write every sentence of your feedback in Russian, short and concrete, addressed to the student formally, as "вы" (never "ты").
 
 OUTPUT: strictly one raw MINIFIED JSON object, no markdown:
 {"score": 0-100, "covered": ["reference point words copied from the list", ...], "partial": ["..."], "missed": ["..."], "wrong": ["what the student said wrongly and how it should be"], "advice": "1-2 sentences: what to repeat first"}
-"score" is the share of the reference weight that is covered (partial counts half). Keep "covered", "partial" and "missed" to the exact wording of the reference points."""
+"score" is the share of the reference points that is covered (partial counts half). Keep "covered", "partial" and "missed" to the exact wording of the reference points."""
 
 
 def build_judge_task(question: str, points: list[str], answer: str) -> str:

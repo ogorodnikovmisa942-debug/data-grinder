@@ -48,7 +48,8 @@
             border-radius: 9999px;
         }
     </style>
-    <link rel="stylesheet" href="/css/main.css?v=41">
+    <link rel="stylesheet" href="/css/main.css?v=49">
+    <link rel="stylesheet" href="/css/pretest.css?v=1">
 </head>
 <body class="bg-background text-on-background h-screen flex flex-col overflow-hidden">
 
@@ -111,7 +112,7 @@
 
                     <button id="starter-exam" type="button" onclick="openExamModal()" class="starter-exam">
                         <span class="material-symbols-outlined">assignment</span>
-                        <span id="starter-exam-text" class="starter-exam-text">Готовишься к экзамену? Загрузи билеты</span>
+                        <span id="starter-exam-text" class="starter-exam-text">Готовитесь к экзамену или зачёту? Загрузите вопросы</span>
                         <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
                     </button>
 
@@ -406,13 +407,12 @@
                             <div class="bg-neutral-50 dark:bg-neutral-900/40 p-3 sm:p-3.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 text-left">
                                 <span id="card-main-label" class="block text-[10px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider font-mono mb-1">ОТВЕТ / СУТЬ</span>
                                 <div id="card-main-text" class="text-sm sm:text-base font-medium text-neutral-900 dark:text-neutral-100 leading-relaxed break-words whitespace-pre-line">---</div>
+                                <div class="blur-def-actions" data-no-swipe>
+                                    <button type="button" id="card-sec-reveal-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('card-back', this);" class="blur-action-btn" title="Открыть или скрыть слова">Открыть все</button>
+                                </div>
                                 <div id="card-secondary-container" data-blur-sec class="hidden mt-2.5 pt-2.5 border-t border-neutral-200/70 dark:border-neutral-800">
                                     <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
                                         <span id="card-sec-label" class="text-[9px] font-mono uppercase text-neutral-400 dark:text-neutral-500 font-bold tracking-wider">КОНТЕКСТ И ДЕТАЛИ</span>
-                                        <div class="flex items-center gap-1" data-no-swipe>
-                                            <button type="button" id="card-sec-scaffold-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardScaffold('card-secondary-container', this);" class="blur-action-btn" title="Подсказка: показать каркас">Каркас</button>
-                                            <button type="button" id="card-sec-reveal-btn" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('card-back', this);" class="blur-action-btn" title="Открыть или скрыть все подсказки">Открыть</button>
-                                        </div>
                                     </div>
                                     <div id="card-secondary-text" class="blur-chips-row" data-no-swipe></div>
                                 </div>
@@ -445,6 +445,8 @@
                                     <p id="card-mnemonic" class="text-xs sm:text-sm text-neutral-800 dark:text-neutral-200 leading-snug break-words"></p>
                                 </div>
                             </div>
+                            <!-- Своя аналогия и «переписать / не нужна» при первом повторении -->
+                            <div id="card-understanding" class="hidden w-full flex flex-col gap-2" data-no-swipe></div>
                         </div>
                     </div>
 
@@ -642,7 +644,7 @@
                 </div>
                 <p class="cfg-hint">Сколько новых карточек давать в день. Повторения приходят сверх этого — столько, сколько нужно памяти.</p>
 
-                <div id="config-presets-notice" class="hidden cfg-hint">Темп настраивается для каждого предмета: выбери предмет в списке сверху.</div>
+                <div id="config-presets-notice" class="hidden cfg-hint">Темп настраивается для каждого предмета: выберите предмет в списке сверху.</div>
 
                 <button onclick="openSubjectsManagerModal()" class="cfg-row">
                     <span class="material-symbols-outlined">folder_managed</span>
@@ -672,6 +674,15 @@
                 <div class="grid grid-cols-2 gap-2">
                     <button type="button" id="btn-assoc-visual" onclick="setAssocPreference('visual')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Образ</span><span class="cfg-option-sub">на что похоже</span></button>
                     <button type="button" id="btn-assoc-acoustic" onclick="setAssocPreference('acoustic')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Сюжет и звук</span><span class="cfg-option-sub">история, созвучие</span></button>
+                </div>
+            </div>
+
+            <!-- Текст урока: сразу целиком (по умолчанию) или печатью по буквам -->
+            <div class="cfg-card shrink-0">
+                <div class="cfg-card-head"><span class="cfg-card-title">Текст урока</span></div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="btn-lesson-text-instant" onclick="setLessonTypingPref(false)" class="cfg-option cfg-assoc cfg-option-on"><span class="cfg-option-main">Сразу</span><span class="cfg-option-sub">весь текст целиком</span></button>
+                    <button type="button" id="btn-lesson-text-typing" onclick="setLessonTypingPref(true)" class="cfg-option cfg-assoc"><span class="cfg-option-main">По буквам</span><span class="cfg-option-sub">кот печатает</span></button>
                 </div>
             </div>
 
@@ -710,7 +721,7 @@
                             <option value="" disabled selected>-- Выберите предмет --</option>
                             <option value="__new__">+ Новый предмет...</option>
                         </select>
-                        <input type="text" id="import-new-subject-input" placeholder="Название предмета, например «Химия»" class="hidden w-full bg-surface-container border border-primary rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs" />
+                        <input type="text" id="import-new-subject-input" placeholder="Название предмета, например «Химия» (можно пропустить — назову по файлу)" class="hidden w-full bg-surface-container border border-primary rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs" />
                     </div>
                 </div>
 
@@ -723,7 +734,7 @@
                         <span id="import-drop-hint" class="import-drop-hint">PDF, Word, EPUB, PowerPoint — карточки начнут создаваться сразу</span>
                     </button>
                     <div id="file-import-status" class="hidden text-[11px] text-center text-secondary font-bold py-1"></div>
-                    <textarea id="import-text" aria-label="Текст материала" placeholder="…или вставь текст сюда" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-2xl p-3 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs leading-relaxed resize-y min-h-[72px] placeholder:text-neutral-400"></textarea>
+                    <textarea id="import-text" aria-label="Текст материала" placeholder="…или вставьте текст сюда" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-2xl p-3 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs leading-relaxed resize-y min-h-[72px] placeholder:text-neutral-400"></textarea>
                     <button id="btn-import-instant" onclick="importTextKnowledge(importNightMode())" class="border border-primary bg-primary text-on-primary hover:opacity-90 py-3 font-bold transition-all text-sm font-sans rounded-xl shadow-xs flex items-center justify-center gap-1.5">
                         <span class="material-symbols-outlined text-[16px]">auto_awesome</span>
                         <span>Создать карточки</span>
@@ -797,7 +808,7 @@
                                 <span class="material-symbols-outlined text-[13px]">functions</span>
                                 <span>Формулы</span>
                             </button>
-                            <button type="button" onclick="toggleFocusChip(this, 'Добавь конкретные практические примеры в пример применения')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                            <button type="button" onclick="toggleFocusChip(this, 'Добавьте конкретные практические примеры в пример применения')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
                                 <span class="material-symbols-outlined text-[13px]">lightbulb</span>
                                 <span>Практика</span>
                             </button>
@@ -859,6 +870,24 @@
                 </div>
             </div>
 
+            <!-- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, сразу, без очереди до часов скидки -->
+            <div id="ai-key-card" class="cfg-card shrink-0 hidden">
+                <details>
+                    <summary class="cfg-card-head cursor-pointer"><span class="cfg-card-title">Свой ключ ИИ</span><span class="cfg-hint">необязательно</span></summary>
+                    <p class="cfg-hint">Ключ DeepSeek (или другого API, совместимого с OpenAI): материалы режутся сразу и за ваш счёт — учебник в 450 страниц ≈ 22¢. Ключ хранится зашифрованным и обратно не показывается.</p>
+                    <p id="ai-key-status" class="cfg-hint"></p>
+                    <div class="flex flex-col gap-1.5 mt-1">
+                        <input type="password" id="ai-key-input" autocomplete="off" spellcheck="false" placeholder="Ключ API, например sk-…" aria-label="Ключ API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="url" id="ai-key-base-url" autocomplete="off" placeholder="Адрес API (пусто — DeepSeek)" aria-label="Адрес API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="text" id="ai-key-model" autocomplete="off" placeholder="Модель (пусто — deepseek-flash)" aria-label="Модель" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <div class="flex gap-2">
+                            <button type="button" id="btn-ai-key-save" onclick="saveAiKey()" class="flex-1 border border-primary text-primary hover:bg-primary/10 py-2 rounded-xl text-xs font-bold">Проверить и сохранить</button>
+                            <button type="button" id="btn-ai-key-delete" onclick="deleteAiKey()" class="hidden border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 py-2 px-3 rounded-xl text-xs">Удалить</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+
                 <div class="flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
                     <label for="open-mode-select" class="flex flex-col gap-1 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
                         Письменные вопросы на тренировке
@@ -873,6 +902,13 @@
                         <span class="material-symbols-outlined text-[16px]">edit_note</span>
                         <span>Добавить свои вопросы к экзамену</span>
                     </button>
+                </div>
+
+                <div id="ready-decks-block" class="hidden flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
+                    <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Готовые колоды</span>
+                    <p class="text-[10px] leading-relaxed text-neutral-500">Темы с уроками, карточки и билеты к экзамену, собранные вручную. Загружаются без ИИ и бесплатно. Можно загрузить и свою колоду.</p>
+                    <div id="ready-decks-list" class="flex flex-col gap-3"></div>
+                    <div id="deck-upload-box" class="flex flex-col gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"></div>
                 </div>
 
         </div>
@@ -1365,7 +1401,7 @@
                     </div>
                     <h4 class="font-bold text-sm text-neutral-900 dark:text-neutral-100 font-mono uppercase">Путь знаний ещё не построен</h4>
                     <p class="text-xs text-neutral-500 dark:text-neutral-400 max-w-sm leading-relaxed font-sans">
-                        Загрузи учебник, конспект или презентацию по предмету — ИИ построит карту тем, уроки и карточки.
+                        Загрузите учебник, конспект или презентацию по предмету — ИИ построит карту тем, уроки и карточки.
                     </p>
                 </div>
 
@@ -1503,8 +1539,8 @@
 
 
         <!-- Модальное окно: Урок узла «Пути знаний» (кот-рассказчик + вопросы на понимание) -->
-    <div id="lesson-modal" role="dialog" aria-modal="true" aria-label="Урок" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="lesson-modal" role="dialog" aria-modal="true" aria-label="Урок" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <!-- Хедер урока -->
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1527,6 +1563,8 @@
                 <div class="lesson-row">
                     <div class="lesson-cat-wrap shrink-0">
                         <pre id="lesson-cat" class="lesson-cat font-mono text-primary" aria-hidden="true"></pre>
+                        <!-- Реакция кота на ответ: 1–6 слов -->
+                        <span id="lesson-cat-say" class="lesson-cat-say hidden" aria-live="polite"></span>
                     </div>
                     <div id="lesson-bubble" onclick="skipLessonTyping()" class="lesson-bubble relative flex-1 min-w-0 rounded-2xl px-4 py-3 bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 cursor-pointer">
                         <p id="lesson-text" class="lesson-text text-sm leading-relaxed" aria-live="polite"></p>
@@ -1535,6 +1573,9 @@
                 <div id="lesson-visual-slot" class="lesson-visual-slot hidden"></div>
                 <div id="lesson-focus" class="lesson-chips"></div>
                 <div id="lesson-options" class="lesson-options"></div>
+                <!-- Объяснение появляется только после попытки и отвечает на неё -->
+                <div id="lesson-explain" class="lesson-explain hidden" aria-live="polite"></div>
+                <div id="lesson-tools" class="lesson-tools hidden"></div>
                 <p id="lesson-feedback" class="hidden text-xs leading-relaxed font-mono px-1"></p>
                 <ol id="lesson-facts" class="lesson-facts hidden"></ol>
             </div>
@@ -1548,8 +1589,8 @@
     </div>
 
         <!-- Модальное окно: Интерактивная практика и кейсы (Milestone 4) -->
-    <div id="practice-modal" role="dialog" aria-modal="true" aria-label="Практический тренажер" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="practice-modal" role="dialog" aria-modal="true" aria-label="Практический тренажер" class="hidden fixed inset-0 z-[130] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 relative overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <!-- Хедер практики -->
             <div class="flex items-center justify-between px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 bg-surface-container-lowest shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1673,8 +1714,8 @@
 
 
         <!-- Модальное окно: загрузка вопросов с открытым ответом («билеты») -->
-    <div id="oq-modal" role="dialog" aria-modal="true" aria-labelledby="oq-modal-title" class="hidden fixed inset-0 z-[125] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col p-3">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl">
+    <div id="oq-modal" role="dialog" aria-modal="true" aria-labelledby="oq-modal-title" class="hidden fixed inset-0 z-[125] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden bg-surface-container-lowest dg-modal-shell">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <h3 id="oq-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider">Свои вопросы к экзамену</h3>
                 <button type="button" onclick="closeOpenQuestionsModal()" aria-label="Закрыть" class="w-8 h-8 flex items-center justify-center rounded-lg text-neutral-500 hover:text-primary">
@@ -1704,8 +1745,8 @@
     </div>
 
         <!-- «Продолжить путь»: кот ведёт между шагами занятия (повторение → урок → карточки → практика → итог) -->
-    <div id="path-run-overlay" role="dialog" aria-modal="true" aria-label="Продолжить путь" class="hidden fixed inset-0 z-[120] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden">
+    <div id="path-run-overlay" role="dialog" aria-modal="true" aria-label="Продолжить путь" class="hidden fixed inset-0 z-[120] bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="touch-action: manipulation; isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest dg-modal-shell overflow-hidden">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="material-symbols-outlined text-primary text-xl shrink-0">route</span>
@@ -1755,12 +1796,12 @@
     </div>
 
         <!-- Подготовка к экзамену по билетам: список билетов + дата → разбор по книге → план по дням -->
-    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden">
+    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest dg-modal-shell overflow-hidden">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="material-symbols-outlined text-primary text-xl shrink-0">assignment</span>
-                    <h3 id="exam-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider truncate">Билеты к экзамену</h3>
+                    <h3 id="exam-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider truncate">Подготовка к экзамену или зачёту</h3>
                 </div>
                 <button type="button" onclick="closeExamModal()" aria-label="Закрыть" class="w-8 h-8 flex items-center justify-center rounded-lg text-neutral-500 hover:text-primary hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer">
                     <span class="material-symbols-outlined text-lg">close</span>
@@ -1779,11 +1820,14 @@
 
                 <!-- 1. Список билетов и дата -->
                 <div id="exam-setup" class="hidden flex flex-col gap-3 select-text">
-                    <label class="exam-field">Дата экзамена
+                    <label class="exam-field">Предмет
+                        <input id="exam-subject-name" type="text" maxlength="80" class="oq-modal-field" placeholder="Например: Теория государства и права" autocomplete="off">
+                    </label>
+                    <label class="exam-field">Дата экзамена или зачёта
                         <input id="exam-date" type="date" class="oq-modal-field">
                     </label>
-                    <label class="exam-field">Билеты — по одному на строку
-                        <textarea id="exam-text" class="oq-modal-field" rows="9" placeholder="1. Понятие и признаки государства&#10;2. Функции государства&#10;3. Форма правления"></textarea>
+                    <label class="exam-field">Вопросы или билеты
+                        <textarea id="exam-text" class="oq-modal-field" rows="9" placeholder="1. Понятие и признаки государства&#10;2. Функции государства&#10;&#10;или с ответами:&#10;Что такое суверенитет?&#10;Верховенство власти внутри страны и независимость вовне.&#10;&#10;Функции государства&#10;- внутренние&#10;- внешние"></textarea>
                     </label>
                     <div class="flex gap-2">
                         <button type="button" onclick="document.getElementById('exam-file').click()" class="oq-btn flex-1">Файл со списком</button>
@@ -1791,7 +1835,8 @@
                         <input type="file" id="exam-file" class="hidden" accept=".pdf,.docx,.pptx,.epub,.fb2,.odt,.html,.htm,.txt,.md" onchange="examLoadFile(event)">
                         <input type="file" id="exam-photo" class="hidden" accept="image/*" multiple onchange="examLoadPhoto(event)">
                     </div>
-                    <p id="exam-count" class="exam-note" aria-live="polite">Ответы писать не нужно — соберу их из твоих карточек. Если хочешь свой эталон: под билетом пункты «- тезис», билеты через пустую строку.</p>
+                    <p class="exam-note">Два способа. Первый: по одному вопросу на строку. Тогда в предмете должна быть книга (конспект или учебник): ответы соберу из ваших карточек. Второй: вопрос, строкой ниже ответ (пункты «- тезис» или обычный текст), между вопросами пустая строка. Тогда книга не нужна: тезисы и карточки соберу из ваших ответов.</p>
+                    <p id="exam-count" class="exam-note" aria-live="polite"></p>
                     <p id="exam-error" class="exam-error hidden" role="alert"></p>
                 </div>
 
@@ -1799,10 +1844,20 @@
                 <div id="exam-review" class="hidden flex flex-col gap-4">
                     <div class="exam-stats">
                         <div class="exam-stat"><span id="exam-stat-days" class="exam-stat-num">—</span><span class="exam-stat-label">дней до экзамена</span></div>
-                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span class="exam-stat-label">билетов закреплено</span></div>
+                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span id="exam-stat-ready-label" class="exam-stat-label">билетов закреплено</span></div>
                         <div class="exam-stat"><span id="exam-stat-today" class="exam-stat-num">—</span><span class="exam-stat-label">тем сегодня</span></div>
                     </div>
                     <div class="exam-progress" aria-hidden="true"><div id="exam-progress-fill" class="exam-progress-fill"></div></div>
+
+                    <!-- Готовая колода: билеты на сегодня по плану колоды -->
+                    <div id="exam-deck" class="exam-card hidden">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="exam-section">План на сегодня</span>
+                            <span id="exam-deck-day" class="exam-note"></span>
+                        </div>
+                        <p id="exam-deck-todo" class="exam-note"></p>
+                        <div id="exam-deck-today" class="exam-chips"></div>
+                    </div>
 
                     <div id="exam-readiness" class="exam-card hidden">
                         <div class="flex items-baseline justify-between gap-2">
@@ -1821,26 +1876,63 @@
                         </div>
                     </div>
 
+                    <!-- Только отмеченные: «изменилось» и «важно» (любая колода) -->
+                    <div id="exam-flash" class="exam-card">
+                        <span class="exam-section">Только отмеченные</span>
+                        <div id="exam-marks-filter" class="mark-seg" role="group" aria-label="Только отмеченные">
+                            <button type="button" data-value="" class="mark-pill mark-pill--all is-on" aria-pressed="true" onclick="examSetMarksFilter('')"><span class="mark-pill-text">Все</span></button>
+                            <button type="button" data-value="flash" class="mark-pill mark-pill--flash" aria-pressed="false" onclick="examSetMarksFilter('flash')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="mark-pill-text">Изменилось</span></button>
+                            <button type="button" data-value="star" class="mark-pill mark-pill--star" aria-pressed="false" onclick="examSetMarksFilter('star')"><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Важно</span></button>
+                            <button type="button" data-value="flash,star" class="mark-pill mark-pill--all" aria-pressed="false" onclick="examSetMarksFilter('flash,star')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Оба</span></button>
+                        </div>
+                        <p id="exam-flash-note" class="exam-note"></p>
+                        <details id="exam-changes-wrap">
+                            <summary class="exam-section cursor-pointer">Что изменилось</summary>
+                            <div id="exam-changes" class="flex flex-col gap-2 mt-2"></div>
+                        </details>
+                    </div>
+
+                    <details class="exam-card" id="exam-edit-wrap">
+                        <summary id="exam-add-summary" class="exam-section cursor-pointer">Добавить билеты или сменить дату</summary>
+                        <div class="flex flex-col gap-2 mt-2 select-text">
+                            <textarea id="exam-add-text" class="oq-modal-field" rows="3" placeholder="Новые билеты — по одному на строку"></textarea>
+                            <button id="exam-add-btn" type="button" class="oq-btn" onclick="examAddTickets()">Добавить билеты</button>
+                            <label class="exam-field">Дата экзамена
+                                <input id="exam-new-date" type="date" class="oq-modal-field" onchange="examChangeDate()">
+                            </label>
+                            <p id="exam-add-note" class="exam-note" aria-live="polite"></p>
+                        </div>
+                    </details>
+
                     <button id="exam-sim-btn" type="button" class="oq-btn" onclick="examSimStart()">Симулятор: вытянуть билет</button>
 
                     <div id="exam-missing-wrap" class="hidden flex flex-col gap-2">
-                        <h4 class="exam-section">Нет в книге</h4>
-                        <p class="exam-note">Загрузи ещё один материал, где это есть, — недостающие билеты я найду заново сам. Или проверь после загрузки вручную.</p>
-                        <button type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
+                        <h4 id="exam-missing-title" class="exam-section">Нет в книге</h4>
+                        <p id="exam-missing-note" class="exam-note">Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.</p>
+                        <button id="exam-rematch-btn" type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
                         <div id="exam-missing" class="flex flex-col gap-2"></div>
                     </div>
 
                     <div class="flex flex-col gap-2">
-                        <h4 class="exam-section">Все билеты</h4>
+                        <h4 id="exam-list-title" class="exam-section">Все билеты</h4>
                         <ol id="exam-list" class="exam-list"></ol>
                     </div>
+                </div>
+
+                <!-- 4. Билет по пунктам: тезисы эталона, темы, изменения -->
+                <div id="exam-ticket" class="hidden flex flex-col gap-3 select-text">
+                    <p id="exam-ticket-title" class="text-sm font-semibold leading-snug"></p>
+                    <p id="exam-ticket-nodes" class="exam-note"></p>
+                    <ol id="exam-ticket-points" class="exam-sim-list"></ol>
+                    <div id="exam-ticket-marks" class="flex gap-2"></div>
+                    <div id="exam-ticket-changes" class="flex flex-col gap-2"></div>
                 </div>
 
                 <!-- 3. Симулятор: случайный билет, таймер, проверка по тезисам -->
                 <div id="exam-sim" class="hidden flex flex-col gap-3 select-text">
                     <div id="exam-sim-timer" class="exam-sim-timer">15:00</div>
                     <p id="exam-sim-question" class="text-sm font-semibold leading-snug"></p>
-                    <textarea id="exam-sim-answer" class="oq-modal-field" rows="10" maxlength="6000" placeholder="Напиши ответ так, как сказал бы на экзамене"></textarea>
+                    <textarea id="exam-sim-answer" class="oq-modal-field" rows="10" maxlength="6000" placeholder="Напишите ответ так, как сказали бы на экзамене"></textarea>
                     <div id="exam-sim-result" class="hidden flex flex-col gap-2"></div>
                 </div>
             </div>
@@ -1899,6 +1991,6 @@
     </div>
 
 
-    <script src="/js/app.js?v=141"></script>
+    <script src="/js/app.js?v=147"></script>
 </body>
 </html>

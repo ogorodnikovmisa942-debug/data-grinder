@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import PracticeItem, Card, utc_now
 from app.database.session import AsyncSessionLocal
+from app.services.blur_markup import strip_blur_markup
 
 
 PRACTICE_ITEM_TTL_HOURS = 6
@@ -93,9 +94,9 @@ async def generate_practice_session(
                     item_type="open_recall",
                     prompt=c.text,
                     options=[],
-                    correct_answer=c.translation,
+                    correct_answer=strip_blur_markup(c.translation),
                     explanation=c.example or c.secondary_text or "",
-                    gold_standard=c.translation,
+                    gold_standard=strip_blur_markup(c.translation),
                 )
                 records.append(pi)
                 weights[pi.item_id] = weight
@@ -103,7 +104,7 @@ async def generate_practice_session(
             wrong = [d for d in (c.distractors or []) if d]
             if len(wrong) < 2:
                 continue
-            options = [c.translation] + wrong[:3]
+            options = [strip_blur_markup(c.translation)] + wrong[:3]
             random.shuffle(options)
             pi = PracticeItem(
                 item_id=str(uuid.uuid4()),
@@ -113,9 +114,9 @@ async def generate_practice_session(
                 item_type=PRACTICE_TYPE_BY_LAYER.get(c.layer, "recall"),
                 prompt=c.text,
                 options=options,
-                correct_answer=c.translation,
-                explanation=c.example or c.secondary_text or f"Правильный ответ: {c.translation}",
-                gold_standard=c.translation,
+                correct_answer=strip_blur_markup(c.translation),
+                explanation=c.example or c.secondary_text or f"Правильный ответ: {strip_blur_markup(c.translation)}",
+                gold_standard=strip_blur_markup(c.translation),
             )
             records.append(pi)
             weights[pi.item_id] = weight

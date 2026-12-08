@@ -9,7 +9,10 @@ from app.database.session import AsyncSessionLocal
 from app.database.models import GenerationJob, UserSetting, utc_now
 from app.services.ai_gateway.client import is_deepseek_offpeak_now, record_ai_telemetry
 from app.services.ai_gateway.path_builder import build_learning_path
-from app.services.knowledge_path import save_learning_path, normalize_subject, build_course_context
+from app.services.ai_gateway import path_cache
+from app.services.ai_gateway.routing import stage_of, use_provider
+from app.services.knowledge_path import save_learning_path, normalize_subject, build_course_context, text_fingerprint
+from app.services.user_ai_key import user_key_state
 from app.core.config import settings
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
@@ -54,13 +57,16 @@ def cost_breakdown(calls: list[dict]) -> str:
 
 
 async def _record_path_calls(job_id: int, user_id: str, calls: list[dict]) -> None:
-    """Пишет каждый вызов LLM в ai_telemetry_logs со стоимостью (в т.ч. неудачные, но оплаченные)."""
+    """Пишет каждый вызов LLM в ai_telemetry_logs со стоимостью (в т.ч. неудачные, но оплаченные), этапом и моделью:
+    по ним владелец сравнивает модели этапов по цене (routing.py). Вызовы на ключе пользователя помечены paid_by="user"."""
     for c in calls:
         await record_ai_telemetry(
             job_id=str(job_id),
             user_id=user_id,
-            model_requested=settings.DEEPSEEK_MODEL or "deepseek-flash",
+            model_requested=c.get("model_requested") or settings.DEEPSEEK_MODEL or "deepseek-flash",
             model_resolved=c.get("model") or "none",
+            stage=c.get("stage") or stage_of(c.get("label")),
+            paid_by=c.get("paid_by"),
             input_chars=0,
             prompt_tokens=c.get("prompt_tokens", 0),
             completion_tokens=c.get("completion_tokens", 0),
@@ -82,12 +88,15 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
         job = (await db.execute(select(GenerationJob).filter(GenerationJob.id == job_id))).scalar_one_or_none()
         if not job:
             return
-        effective_assoc = job.assoc_preference if job.assoc_preference in ("visual", "acoustic") else None
-        if not effective_assoc:
-            user_setting = (await db.execute(select(UserSetting).filter(UserSetting.user_id == job.user_id))).scalar_one_or_none()
-            if user_setting and user_setting.assoc_preference in ("visual", "acoustic"):
-                effective_assoc = user_setting.assoc_preference
+        effective_assoc = await effective_assoc_preference(db, job.user_id, job.assoc_preference)
+        user_provider, key_broken = await user_key_state(db, job.user_id)
+        # Зачем человек учит предмет и что уже знает (анкета в два поля): примеры уроков берутся из его мира
+        from app.database.models import LearnerContext
+        ctx = (await db.execute(select(LearnerContext).where(
+            LearnerContext.user_id == job.user_id, LearnerContext.subject == normalize_subject(job.subject)))).scalar_one_or_none()
+        learner = {"goal": ctx.goal, "known": ctx.known} if ctx and not ctx.skipped and (ctx.goal or ctx.known) else None
         job_data = {
+            "learner": learner,
             "id": job.id,
             "user_id": job.user_id,
             "telegram_id": job.telegram_id,
@@ -120,15 +129,38 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
                 "ИИ строит карту предмета, уроки и карточки. Это займёт несколько минут.",
             )
 
+        if key_broken:
+            # Задачу приняли как идущую на ключе пользователя (без квот и ожидания скидки): тратить ключ владельца нельзя
+            raise ValueError("Ваш ключ ИИ больше не читается на сервере. Введите его заново в настройках («Свой ключ ИИ»).")
+
         async with AsyncSessionLocal() as db:
             course = await build_course_context(db, job_data["user_id"], job_data["subject"], exclude_source_id=job_data["replace_source_id"])
-        try:
-            build_kwargs = {"calls": calls, "course": course, "depth": job_data["depth"], "source_kind": job_data["source_kind"]}
-            if job_data.get("assoc_preference"):
-                build_kwargs["assoc_preference"] = job_data["assoc_preference"]
-            result = await build_learning_path(job_data["raw_text"], job_data["subject"], **build_kwargs)
-        finally:
-            await _record_path_calls(job_id, job_data["user_id"], calls)
+        # Уроки с анкетой ученика личные: такую нарезку не берём из общего кэша и не кладём в него
+        personal = bool(job_data.get("learner"))
+        key = job_cache_key(job_data, course, user_provider)
+        result = None
+        if not personal:
+            async with AsyncSessionLocal() as db:
+                result = await path_cache.load(db, key, job_data["user_id"])
+        if result is not None:
+            print(f"[Generation Worker] Задача #{job_id}: готовая нарезка из кэша, ИИ не вызывается "
+                  f"(сэкономлено ${result['from_cache']['saved_usd']:.4f}).", flush=True)
+            await record_ai_telemetry(job_id=str(job_id), user_id=job_data["user_id"], model_requested="cache", model_resolved="cache",
+                                      input_chars=char_count, stage="cache", status="cache_hit", cost_usd=0.0)
+        else:
+            try:
+                build_kwargs = {"calls": calls, "course": course, "depth": job_data["depth"], "source_kind": job_data["source_kind"]}
+                if job_data.get("assoc_preference"):
+                    build_kwargs["assoc_preference"] = job_data["assoc_preference"]
+                if job_data.get("learner"):
+                    build_kwargs["learner"] = job_data["learner"]
+                with use_provider(user_provider):
+                    result = await build_learning_path(job_data["raw_text"], job_data["subject"], **build_kwargs)
+            finally:
+                await _record_path_calls(job_id, job_data["user_id"], calls)
+            if not personal:
+                async with AsyncSessionLocal() as db:
+                    await path_cache.store(db, key, job_data["text_hash"] or text_fingerprint(job_data["raw_text"]), job_data["user_id"], result)
 
         async with AsyncSessionLocal() as db:
             j = (await db.execute(select(GenerationJob).filter(GenerationJob.id == job_id))).scalar_one_or_none()
@@ -175,7 +207,7 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
             await send_worker_telegram_push(
                 job_data["telegram_id"],
                 f"Путь знаний «<b>{html.escape(stats['title'])}</b>» готов: "
-                f"{stats['nodes']} тем, {stats['cards']} карточек.\nНачни с основ."
+                f"{stats['nodes']} тем, {stats['cards']} карточек.\nНачните с основ."
                 + "".join(f"\n⚠️ {html.escape(n)}." for n in notes),
                 reply_markup=markup,
             )
@@ -201,6 +233,24 @@ async def process_generation_job(job_id: int, is_offpeak: bool):
                 job_data["telegram_id"],
                 f"Не удалось обработать «{html.escape(str(job_data['theme']))}»: {html.escape(str(proc_err)[:200])}",
             )
+
+async def effective_assoc_preference(db, user_id: str, job_pref: str | None) -> str | None:
+    """Вид подсказок-ассоциаций задачи: выбранный при загрузке, иначе из настроек пользователя."""
+    if job_pref in ("visual", "acoustic"):
+        return job_pref
+    user_setting = (await db.execute(select(UserSetting).filter(UserSetting.user_id == user_id))).scalar_one_or_none()
+    if user_setting and user_setting.assoc_preference in ("visual", "acoustic"):
+        return user_setting.assoc_preference
+    return None
+
+
+def job_cache_key(job_data: dict, course: dict | None, user_provider=None) -> str:
+    """Ключ кэша нарезки задачи (path_cache.cache_key): тот же текст, настройки, курс и модели — та же нарезка."""
+    return path_cache.cache_key(
+        job_data.get("text_hash") or text_fingerprint(job_data.get("raw_text") or ""),
+        depth=job_data.get("depth"), source_kind=job_data.get("source_kind"), assoc=job_data.get("assoc_preference"),
+        course=course, provider_signature=user_provider.signature() if user_provider else None)
+
 
 async def _rematch_exam_after_source(job_data: dict) -> None:
     """Новый материал мог закрыть билеты «нет в книге»: ищем заново только их (один дешёвый разбор) и сообщаем, сколько нашлось."""

@@ -109,7 +109,7 @@ async def check_and_send_alerts():
                         await db.commit()  # Фиксация в БД
                         lines = list(exam_lines)
                         if user_due_count > 0:
-                            lines.append(f"Карточек к повторению: {user_due_count} шт. Зайди уделить 2-3 минуты.")
+                            lines.append(f"Карточек к повторению: {user_due_count} шт. Уделите 2-3 минуты.")
                         await send_telegram_alert(user.telegram_id, "\n".join(lines), bot=bot)
 
                 # 2. Вечернее уведомление (21:00 - 21:59)
@@ -119,7 +119,7 @@ async def check_and_send_alerts():
                         await db.commit()
                         text = (
                             f"Осталось повторить карточек: {user_due_count} шт.\n"
-                            "Закрой дневную норму перед сном."
+                            "Закройте дневную норму перед сном."
                         )
                         await send_telegram_alert(user.telegram_id, text, bot=bot)
 

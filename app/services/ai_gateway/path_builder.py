@@ -41,7 +41,10 @@ from . import coverage
 from . import card_quality
 from . import glossary
 from . import source_profile
+from . import routing
+from . import lesson_style
 from .budget import Budget
+from .pretest_builder import build_pretests
 
 # ~1M токенов контекста deepseek-flash; оставляем запас под промпт, карту и ответ
 MAX_SOURCE_CHARS = 1_800_000
@@ -163,7 +166,12 @@ def _get_call_deepseek():
     return client.call_deepseek
 
 
+_TRANSLIT = dict(zip("абвгдезийклмнопрстуфыэ", "abvgdezijklmnoprstufye"), ж="zh", х="kh", ц="ts", ч="ch", ш="sh", щ="shch", ю="yu", я="ya",
+                    ё="e", ъ="", ь="")
+
+
 def _slug(value: str) -> str:
+    value = "".join(_TRANSLIT.get(c, c) for c in str(value or "").lower())      # кириллический ключ не должен теряться
     s = re.sub(r"[^a-z0-9_]+", "_", str(value or "").strip().lower())
     return re.sub(r"_+", "_", s).strip("_")[:64]
 
@@ -350,21 +358,28 @@ def _clean_distractors(answer: str, raw_list) -> list[str] | None:
 def _normalize_lesson(raw, valid_keys: set[str], max_screens: int = 10) -> dict | None:
     if not isinstance(raw, dict):
         return None
+    from app.services.lesson_flow import normalize_ask
     screens = []
     for s in raw.get("screens") or []:
         if isinstance(s, (list, tuple)) and s:          # краткая форма ответа: ["реплика", "эмоция"]
             s = {"say": s[0], "emo": s[1] if len(s) > 1 else "talk"}
         if not isinstance(s, dict):
             continue
-        say = str(s.get("say") or "").strip()
+        # «Вода» (вступления, «давай разберёмся») вычищается программно, даже если модель нарушила запрет промпта
+        say = lesson_style.strip_filler(str(s.get("say") or "").strip())
         if not say:
             continue
         emo = str(s.get("emo") or "talk").strip().lower()
-        screens.append({
+        screen = {
             "say": say,
             "emo": emo if emo in VALID_EMOTIONS else "talk",
             "focus": [k for k in (_slug(f) for f in (s.get("focus") or [])) if k in valid_keys][:3],
-        })
+        }
+        ask = normalize_ask(s.get("ask"), seed=say) if s.get("ask") else None
+        if ask:
+            ask["q"] = lesson_style.strip_filler(ask["q"])
+            screen["ask"] = ask
+        screens.append(screen)
     screens = screens[:max_screens]
     if len(screens) < 3:
         return None
@@ -387,17 +402,36 @@ def _normalize_lesson(raw, valid_keys: set[str], max_screens: int = 10) -> dict 
 # Вопрос не должен ссылаться на текст: на карточке в приложении текста перед глазами нет
 _TEXT_REF_CLAUSE = re.compile(
     r"\s*,?\s*(?:согласно|по)\s+(?:тексту|учебнику|источнику|главе|материалу|параграфу|определению\s+из\s+(?:главы|текста|учебника))\s*,?", re.IGNORECASE)
+_TEXT_REF_DEMO = r"(?:этом|данном|нашем|приведённом|приведенном|предложенном|загруженном|указанном|рассматриваемом)"
 _TEXT_REF_LEFT = re.compile(
-    r"(?:в|из|по)\s+(?:этом\s+|данном\s+)?(?:тексте|учебнике|главе|параграфе|источнике|материале|разделе)\b"
-    r"|(?:отмечает|указывает|говорит|пишет|утверждает|называет)\s+(?:автор|источник|текст|учебник)\b|\bавтор\s+(?:текста|учебника)\b"
+    rf"\b(?:в|из|по)\s+{_TEXT_REF_DEMO}\s+(?:тексте|учебнике|материале|параграфе|разделе|главе|источнике)\b"
+    r"|\b(?:в|из)\s+(?:тексте|учебнике)\b"
+    r"|\b(?:отмечает|указывает|говорит|пишет|утверждает|называет)\s+(?:автор|источник|текст|учебник)\b|\bавтор\s+(?:текста|учебника)\b"
     r"|according to the (?:text|source|chapter)", re.IGNORECASE)
+# «в главе 3» без названия документа далее: ссылка на структуру загруженной книги
+_TEXT_REF_NUMBERED = re.compile(
+    r"\b(?:в|из|по)\s+(?:главе|параграфе|разделе)\s+(\d+(?:\.\d+)*)\b(?P<tail>[^?]*)", re.IGNORECASE)
+_DOC_NAME_AFTER = re.compile(r"\b(?:рф|гк|гпк|ук|упк|нк|тк|ск|апк|коап)\b|ст\.|\bстать|кодекс|закон|конституци", re.IGNORECASE)
+
+
+def _refers_to_text(question: str) -> bool:
+    if _TEXT_REF_LEFT.search(question):
+        return True
+    for m in _TEXT_REF_NUMBERED.finditer(question):
+        tail = m.group("tail")
+        rest = tail.lstrip()
+        # Название документа сразу после номера (с заглавной буквы), «ст.», аббревиатура кодекса или слово «кодекс/закон/Конституция»
+        if re.match(r"[А-ЯЁA-Z]", rest) or _DOC_NAME_AFTER.search(rest[:30]):
+            continue
+        return True
+    return False
 
 
 def strip_text_reference(question: str) -> tuple[str, bool]:
     """Вырезает оговорку «…, согласно тексту,…». Возвращает (вопрос, осталась ли ссылка на текст)."""
     cleaned = _TEXT_REF_CLAUSE.sub(" ", question)
     cleaned = re.sub(r"\s+([?,.])", r"\1", re.sub(r"\s{2,}", " ", cleaned)).strip()
-    return cleaned, bool(_TEXT_REF_LEFT.search(cleaned))
+    return cleaned, _refers_to_text(cleaned)
 
 
 LAYER_DIFFICULTY = {0: "easy", 1: "medium", 2: "hard"}
@@ -564,6 +598,9 @@ def _log_call(calls_log: list, label: str, started: float, meta: dict, error: st
         "finish_reason": meta.get("finish_reason"),
         "is_truncated": meta.get("is_truncated", False),
         "model": meta.get("model_resolved"),
+        "model_requested": meta.get("model_requested"),
+        "stage": routing.stage_of(label),
+        "paid_by": "user" if routing.user_provider() else "owner",
         "error": error,
         "raw_head": meta.get("raw_head"),
         "raw_tail": meta.get("raw_tail"),
@@ -574,12 +611,20 @@ async def _call(user_prompt: str, max_tokens: int, label: str, calls_log: list, 
                 thinking: bool = False) -> dict:
     from .client import LLMCallError, LLMTransientError, MODEL_FALLBACK
     last_err: Exception | None = None
+    # Модель по этапу (routing.py): механические этапы — дешёвым ярусом, свой ключ пользователя — его моделью.
+    # По умолчанию (дешёвая модель не задана) ничего не передаётся: вызов как раньше.
+    provider, stage_model = routing.route(label)
+    fallback_ok = (provider or routing.current_provider()).is_deepseek     # страховочная pro есть только у DeepSeek
     for attempt in range(HANG_RETRIES + 1):
         started = time.time()
         extra: dict = {}
         if thinking:
             extra["thinking"] = True
-        if attempt == HANG_RETRIES and HANG_RETRIES > 0 and not isinstance(last_err, LLMTransientError):
+        if provider is not None:
+            extra["provider"] = provider
+        if stage_model:
+            extra["model"] = stage_model
+        if attempt == HANG_RETRIES and HANG_RETRIES > 0 and not isinstance(last_err, LLMTransientError) and fallback_ok:
             extra["model"] = MODEL_FALLBACK   # две попытки основной моделью не прошли (зависание) — страхуемся
             # При 429/5xx переходить на pro не нужно: он в 3–7 раз дороже, а перегружен поставщик, не модель
         try:
@@ -1277,7 +1322,8 @@ def _lesson_block(node: dict, cards: list[dict], path_map: dict, by_key: dict, v
 
 async def build_lessons(verifier: "card_quality.CardVerifier", path_map: dict, cards_by_node: dict[str, list[dict]],
                         calls_log: list, keys: list[str] | None = None, omitted: dict[str, list[str]] | None = None,
-                        attempts: int = 3, source_type: str | None = None, supplements: set[str] | None = None) -> dict[str, dict]:
+                        attempts: int = 3, source_type: str | None = None, supplements: set[str] | None = None,
+                        learner: dict | None = None) -> dict[str, dict]:
     """Уроки узлов: по LESSON_BATCH_NODES узлов в запросе, запросы идут одновременно. Узел без карточек урока не получает."""
     by_key = {n["key"]: n for n in path_map["nodes"]}
     order = [n["key"] for n in path_map["nodes"] if (keys is None or n["key"] in keys) and cards_by_node.get(n["key"])]
@@ -1288,7 +1334,7 @@ async def build_lessons(verifier: "card_quality.CardVerifier", path_map: dict, c
     def make_prompt(missing: list[str]) -> str:
         blocks = [_lesson_block(by_key[k], cards_by_node[k], path_map, by_key, verifier, (omitted or {}).get(k), k in (supplements or set()))
                   for k in missing]
-        return build_lessons_task("\n\n".join(blocks), source_type)
+        return build_lessons_task("\n\n".join(blocks), source_type, learner)
 
     def normalize(raw, missing):
         return normalize_lessons(raw, path_map, missing, fronts)
@@ -1317,7 +1363,7 @@ def lessons_needing_repair(cards_by_node: dict[str, list[dict]], lessons: dict[s
 
 async def repair_lessons(verifier: "card_quality.CardVerifier", path_map: dict, cards_by_node: dict[str, list[dict]],
                          lessons: dict[str, dict], calls_log: list, budget: Budget,
-                         source_type: str | None = None) -> dict:
+                         source_type: str | None = None, learner: dict | None = None) -> dict:
     """Один повторный запрос для уроков, в которых не хватает ответов карточек; берём новый урок, только если он лучше."""
     todo = lessons_needing_repair(cards_by_node, lessons)
     if not todo:
@@ -1328,7 +1374,7 @@ async def repair_lessons(verifier: "card_quality.CardVerifier", path_map: dict, 
         return {"nodes": 0, "skipped": len(todo)}
     keys = sorted(todo, key=lambda k: -len(todo[k]))[:n]
     new = await build_lessons(verifier, path_map, cards_by_node, calls_log, keys=keys,
-                              omitted={k: todo[k] for k in keys}, attempts=1, source_type=source_type)
+                              omitted={k: todo[k] for k in keys}, attempts=1, source_type=source_type, learner=learner)
     better = 0
     for key, lesson in new.items():
         before = len(todo[key])
@@ -1529,7 +1575,7 @@ async def build_align(path_map: dict, course: dict, calls_log: list) -> tuple[di
 
 async def build_learning_path(text: str, subject: str, calls: list | None = None, card_total: int | None = None,
                               course: dict | None = None, depth: str | None = None, source_kind: str | None = None,
-                              assoc_preference: str | None = None) -> dict:
+                              assoc_preference: str | None = None, learner: dict | None = None) -> dict:
     """Полный прогон: MAP → тип материала и цель → (ALIGN с имеющимся курсом) → CARDS → проверка по книге (AUDIT) → добор до цели (FILL)
     → LESSON из карточек. Возвращает карту, пакеты узлов {урок, карточки} и телеметрию.
     Цель по карточкам зависит от типа материала (source_profile): учебник ≈ одна на страницу, конспект ≈ по карточке на пункт.
@@ -1708,10 +1754,17 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
     # они получают короткий урок-дополнение (в базе это отдельная подтема «… : дополнение»)
     supplements = {k for k in merge if len(cards_by_node.get(k) or []) >= source_profile.SUPPLEMENT_MIN_CARDS}
     lesson_keys = [k for k in order if cards_by_node.get(k) and (k not in merge or k in supplements)]
-    lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements)
-    repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind)
+    # Предтест темы (типичные ошибки новичков → вопросы до урока) пишется по карточкам параллельно с уроками; сбой не фатален
+    pretest_task = asyncio.create_task(build_pretests(path_map, cards_by_node, lesson_keys, calls, budget, kind, must_keep=reserve()))
+    lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements,
+                                  learner=learner)
+    repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind, learner=learner)
 
     packs = {k: {"lesson": lessons.get(k), "cards": cards_by_node[k]} for k in order if cards_by_node.get(k)}
+    pretests, pretest_report = await pretest_task
+    for k, p in pretests.items():
+        if k in packs:
+            packs[k]["pretest"] = p
     final_cards = [c for p in packs.values() for c in p["cards"]]
     support_final = Counter(c.get("support") for c in final_cards)
 
@@ -1736,6 +1789,7 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
                   "support": {**dict(support_final), "checked_first_pass": support},
                   "dedupe_removed": dedupe_removed, "audit": audit_report, "fill": fill_report,
                   "lesson_repair": repair_report, "budget": budget.report(),
+                  "pretest": pretest_report,
                   "facts": {"asked": sum(b["k"] for b in fact_blocks), "blocks": len(fact_blocks), "per_card": fact_ratio, **facts_report,
                             "chars_per_fact": round(len(text) / max(1, facts_report["kept"]))},
                   "density": {"chars_per_card": round(len(text) / max(1, len(final_cards))),

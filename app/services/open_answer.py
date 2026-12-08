@@ -258,8 +258,9 @@ def grade_answer(answer: str, key_points: Any = None, reference: str | None = No
 # Разбор списка вопросов, вставленного пользователем
 # ---------------------------------------------------------------------------
 
-_Q_MARK = re.compile(r"^\s*(?:вопрос|в|q|question)\s*[:.)]\s*", re.IGNORECASE)
-_A_MARK = re.compile(r"^\s*(?:ответ|о|a|answer)\s*[:.)]\s*", re.IGNORECASE)
+# Однобуквенные метки («В:», «A)») — только с «:» или «)»: «В. И. Ленин» и «A. Smith» — это инициалы, а не метка
+_Q_MARK = re.compile(r"^\s*(?:(?:вопрос|question)\s*[:.)]|[вq]\s*[:)])\s*", re.IGNORECASE)
+_A_MARK = re.compile(r"^\s*(?:(?:ответ|answer)\s*[:.)]|[оa]\s*[:)])\s*", re.IGNORECASE)
 _NUM_PREFIX = re.compile(r"^\s*(?:билет\s*)?\d+\s*[.)]\s*", re.IGNORECASE)
 
 MAX_QUESTIONS_PER_IMPORT = 200

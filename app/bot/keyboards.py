@@ -28,6 +28,9 @@ def build_admin_keyboard(phase: int, ai_provider: str | None = None, ai_model: s
         [
             InlineKeyboardButton(text="🤖 Телеметрия ИИ (CSV)", callback_data="admin_export_telemetry")
         ],
+        [
+            InlineKeyboardButton(text="📊 Отчёты", callback_data="admin_reports")
+        ],
         [phase_toggle],
         [
             InlineKeyboardButton(text="🏁 Завершить эксперимент (освободить всех)", callback_data="admin_finish_experiment")
@@ -56,6 +59,9 @@ def render_admin_dashboard_text(d: dict) -> str:
         f"🗂 <b>Всего карточек в базе:</b> <code>{d['cards']}</code>\n"
         f"📝 <b>Повторений в логах:</b> <code>{d['reviews']}</code>\n"
         f"⚠️ <b>Выбросов (&lt;600мс / &gt;30с):</b> <code>{d['outliers']}</code>\n"
-        f"⚡ <b>Очередь генерации:</b> <code>{d['pending_jobs']}</code> задач\n\n"
+        f"⚡ <b>Очередь генерации:</b> <code>{d['pending_jobs']}</code> задач\n"
+        + (f"🧩 <b>Предтест:</b> вопросов <code>{d['pretest_questions']}</code>, слишком очевидных <code>{d.get('pretest_obvious', 0)}</code>\n"
+           if d.get('pretest_questions') else "")
+        + "\n"
         "<i>Выберите необходимое действие в меню ниже:</i>"
     )

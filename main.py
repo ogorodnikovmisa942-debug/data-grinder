@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from app.api.endpoints import train, management, admin, practice, open_questions, exam, anki
+from app.api.endpoints import train, management, admin, practice, open_questions, exam, anki, decks
 from app.api.endpoints import path as knowledge_path_api
 from app.core.config import settings
 from sqlalchemy import select, func
@@ -76,6 +76,7 @@ app.include_router(practice.router, prefix="/api", tags=["Practice"])
 app.include_router(knowledge_path_api.router, prefix="/api", tags=["Knowledge Path"])
 app.include_router(open_questions.router, prefix="/api", tags=["Open Questions"])
 app.include_router(exam.router, prefix="/api", tags=["Exam Prep"])
+app.include_router(decks.router, prefix="/api", tags=["Ready Decks"])
 app.include_router(anki.router, prefix="/api", tags=["Anki Export"])
 
 

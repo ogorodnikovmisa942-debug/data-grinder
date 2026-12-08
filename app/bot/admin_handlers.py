@@ -21,6 +21,7 @@ from app.database.models import (
 from app.services.card_db_sync import save_cards_to_database, append_or_sync_cards_to_database
 from app.core.config import settings
 from app.bot.keyboards import build_admin_keyboard, render_admin_dashboard_text
+from app.bot.admin_report_views import handle_report_action
 
 admin_router = Router(name="admin_router")
 
@@ -70,6 +71,9 @@ async def get_admin_dashboard_data() -> dict:
             select(func.count(InviteCode.id)).filter(InviteCode.is_used == False)
         )).scalar() or 0
         
+        from app.services.pretest import question_stats
+        pretest_stats = await question_stats(db)
+
         ai_provider = "deepseek"
         ai_model = settings.DEEPSEEK_MODEL or "deepseek-flash"
         has_key = bool(settings.DEEPSEEK_API_KEY)
@@ -85,7 +89,9 @@ async def get_admin_dashboard_data() -> dict:
             "invites_active": invites_active,
             "ai_provider": ai_provider,
             "ai_model": ai_model,
-            "has_key": has_key
+            "has_key": has_key,
+            "pretest_questions": len(pretest_stats),
+            "pretest_obvious": sum(1 for x in pretest_stats if x["obvious"]),
         }
 
 
@@ -237,6 +243,9 @@ async def handle_admin_callbacks(callback: CallbackQuery):
             parse_mode="HTML"
         )
         await callback.answer("Сводка обновлена")
+
+    elif action == "admin_reports" or action.startswith("admin_rep_"):
+        await handle_report_action(callback, action)
 
     elif action in ("admin_participants", "admin_users") or action.startswith("admin_users_page:"):
         filter_type = "part" if action == "admin_participants" else ("all" if action == "admin_users" else action.split(":")[2])

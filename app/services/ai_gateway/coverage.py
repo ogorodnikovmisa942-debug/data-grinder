@@ -9,6 +9,8 @@ import math
 import re
 from collections import Counter
 
+from app.services.text_extract import join_wrapped_hyphens
+
 WINDOW_CHARS = 5000
 STEM_LEN = 6
 MIN_WORD_LEN = 4
@@ -26,12 +28,9 @@ _STOP = set(
 )
 
 
-# Перенос слова на конце строки в тексте из PDF: «обще-\nственные». Склеиваем, иначе слово распадается на два обрывка
-_WRAP_HYPHEN = re.compile(r"(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_])")
-
-
 def join_wrapped(text: str) -> str:
-    return _WRAP_HYPHEN.sub("", text or "")
+    """Склейка переноса «обще-\nственные»; дефис сохраняется в «Санкт-\nПетербург», «научно-\nтехнический», «пол-\nлитра»."""
+    return join_wrapped_hyphens(text)
 
 
 def stems(text: str) -> list[str]:
@@ -51,7 +50,15 @@ def split_windows(text: str, size: int = WINDOW_CHARS) -> list[tuple[int, int]]:
         end = min(n, start + size)
         if end < n:
             cut = text.rfind("\n", start + size // 2, end + size // 4)
-            end = cut + 1 if cut != -1 else end
+            if cut != -1:
+                end = cut + 1
+            else:                                         # строк нет: режем по концу предложения, иначе по пробелу, а не посреди слова
+                sent = max(text.rfind(m, start + size // 2, end) for m in (". ", "? ", "! ", "… "))
+                space = text.rfind(" ", start + size // 2, end)
+                if sent != -1:
+                    end = sent + 2
+                elif space != -1:
+                    end = space + 1
         spans.append((start, end))
         start = end
     return spans
@@ -344,7 +351,13 @@ MIN_BODY_CHARS = 400        # «раздел» короче — это стро�
 
 _DECIMAL_HEAD = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.?[ \t]+(\S.{2,139})$")
 _PARA_HEAD = re.compile(r"^\s*§\s*(\d{1,2})\.?[ \t]+(\S.{2,139})$")
-_TOC_LINE = re.compile(r"(\.{4,}|…{2,})|\s\d{1,4}\s*$")        # строка оглавления: отточие или номер страницы в конце
+# строка оглавления: отточие, либо номер страницы после точки или широкого пропуска. Одиночный пробел и число («1.2. Реформы 1861») — заголовок
+_TOC_LINE = re.compile(r"(\.{4,}|…{2,})|(?:\.{2,}|[ \t]{2,}|\t)\d{1,4}\s*$|(?<=[^\W\d_])\.[ \t]*\d{1,4}\s*$")
+_HEAD_TITLE = re.compile(r"[«\"“(]?[A-ZА-ЯЁ]")                  # название начинается с заглавной буквы: «3.5 млн человек…» — это тело текста
+
+
+def _heading_shaped(title: str) -> bool:
+    return bool(_HEAD_TITLE.match(title)) and len(title) <= 120
 
 
 def _norm_title(title: str) -> str:
@@ -362,7 +375,7 @@ def extract_sections(text: str) -> list[dict]:
         stripped = line.strip()
         if not _TOC_LINE.search(stripped):
             m = _DECIMAL_HEAD.match(line)
-            if m:
+            if m and _heading_shaped(m.group(3)):
                 raw.append({"pos": offset, "chapter": int(m.group(1)), "section": int(m.group(2)),
                             "title": re.sub(r"\s+", " ", m.group(3)), "para": False})
             else:
@@ -487,6 +500,14 @@ def lesson_text(lesson: dict | None) -> str:
     if not lesson:
         return ""
     parts = [str(s.get("say") or "") for s in lesson.get("screens") or []]
+    # Экран-вопрос: ответ карточки может звучать в вопросе, в верном варианте или во вписываемом слове
+    for s in lesson.get("screens") or []:
+        ask = s.get("ask") if isinstance(s, dict) else None
+        if isinstance(ask, dict):
+            opts = ask.get("options") or []
+            right = opts[ask["answer"]] if isinstance(ask.get("answer"), int) and 0 <= ask["answer"] < len(opts) else ""
+            typed = ask.get("answer") if isinstance(ask.get("answer"), str) else ""
+            parts.append(f"{ask.get('q', '')} {right} {typed}")
     for c in lesson.get("check") or []:
         parts.append(f"{c.get('q', '')} {' '.join(c.get('options') or [])} {c.get('why', '')}")
     return " ".join(parts)

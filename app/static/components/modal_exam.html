@@ -1,10 +1,10 @@
     <!-- Подготовка к экзамену по билетам: список билетов + дата → разбор по книге → план по дням -->
-    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px);">
-        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest border border-neutral-200/90 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden">
+    <div id="exam-modal" role="dialog" aria-modal="true" aria-labelledby="exam-modal-title" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 dg-modal-outer flex flex-col font-sans select-none overflow-hidden" style="isolation: isolate; padding-top: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px); padding-bottom: calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px); ">
+        <div class="max-w-md mx-auto w-full flex-1 flex flex-col min-h-0 bg-surface-container-lowest dg-modal-shell overflow-hidden">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-800 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="material-symbols-outlined text-primary text-xl shrink-0">assignment</span>
-                    <h3 id="exam-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider truncate">Билеты к экзамену</h3>
+                    <h3 id="exam-modal-title" class="font-mono font-bold text-xs text-primary uppercase tracking-wider truncate">Подготовка к экзамену или зачёту</h3>
                 </div>
                 <button type="button" onclick="closeExamModal()" aria-label="Закрыть" class="w-8 h-8 flex items-center justify-center rounded-lg text-neutral-500 hover:text-primary hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer">
                     <span class="material-symbols-outlined text-lg">close</span>
@@ -23,11 +23,14 @@
 
                 <!-- 1. Список билетов и дата -->
                 <div id="exam-setup" class="hidden flex flex-col gap-3 select-text">
-                    <label class="exam-field">Дата экзамена
+                    <label class="exam-field">Предмет
+                        <input id="exam-subject-name" type="text" maxlength="80" class="oq-modal-field" placeholder="Например: Теория государства и права" autocomplete="off">
+                    </label>
+                    <label class="exam-field">Дата экзамена или зачёта
                         <input id="exam-date" type="date" class="oq-modal-field">
                     </label>
-                    <label class="exam-field">Билеты — по одному на строку
-                        <textarea id="exam-text" class="oq-modal-field" rows="9" placeholder="1. Понятие и признаки государства&#10;2. Функции государства&#10;3. Форма правления"></textarea>
+                    <label class="exam-field">Вопросы или билеты
+                        <textarea id="exam-text" class="oq-modal-field" rows="9" placeholder="1. Понятие и признаки государства&#10;2. Функции государства&#10;&#10;или с ответами:&#10;Что такое суверенитет?&#10;Верховенство власти внутри страны и независимость вовне.&#10;&#10;Функции государства&#10;- внутренние&#10;- внешние"></textarea>
                     </label>
                     <div class="flex gap-2">
                         <button type="button" onclick="document.getElementById('exam-file').click()" class="oq-btn flex-1">Файл со списком</button>
@@ -35,7 +38,8 @@
                         <input type="file" id="exam-file" class="hidden" accept=".pdf,.docx,.pptx,.epub,.fb2,.odt,.html,.htm,.txt,.md" onchange="examLoadFile(event)">
                         <input type="file" id="exam-photo" class="hidden" accept="image/*" multiple onchange="examLoadPhoto(event)">
                     </div>
-                    <p id="exam-count" class="exam-note" aria-live="polite">Ответы писать не нужно — соберу их из твоих карточек. Если хочешь свой эталон: под билетом пункты «- тезис», билеты через пустую строку.</p>
+                    <p class="exam-note">Два способа. Первый: по одному вопросу на строку. Тогда в предмете должна быть книга (конспект или учебник): ответы соберу из ваших карточек. Второй: вопрос, строкой ниже ответ (пункты «- тезис» или обычный текст), между вопросами пустая строка. Тогда книга не нужна: тезисы и карточки соберу из ваших ответов.</p>
+                    <p id="exam-count" class="exam-note" aria-live="polite"></p>
                     <p id="exam-error" class="exam-error hidden" role="alert"></p>
                 </div>
 
@@ -43,10 +47,20 @@
                 <div id="exam-review" class="hidden flex flex-col gap-4">
                     <div class="exam-stats">
                         <div class="exam-stat"><span id="exam-stat-days" class="exam-stat-num">—</span><span class="exam-stat-label">дней до экзамена</span></div>
-                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span class="exam-stat-label">билетов закреплено</span></div>
+                        <div class="exam-stat"><span id="exam-stat-ready" class="exam-stat-num">—</span><span id="exam-stat-ready-label" class="exam-stat-label">билетов закреплено</span></div>
                         <div class="exam-stat"><span id="exam-stat-today" class="exam-stat-num">—</span><span class="exam-stat-label">тем сегодня</span></div>
                     </div>
                     <div class="exam-progress" aria-hidden="true"><div id="exam-progress-fill" class="exam-progress-fill"></div></div>
+
+                    <!-- Готовая колода: билеты на сегодня по плану колоды -->
+                    <div id="exam-deck" class="exam-card hidden">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="exam-section">План на сегодня</span>
+                            <span id="exam-deck-day" class="exam-note"></span>
+                        </div>
+                        <p id="exam-deck-todo" class="exam-note"></p>
+                        <div id="exam-deck-today" class="exam-chips"></div>
+                    </div>
 
                     <div id="exam-readiness" class="exam-card hidden">
                         <div class="flex items-baseline justify-between gap-2">
@@ -65,26 +79,63 @@
                         </div>
                     </div>
 
+                    <!-- Только отмеченные: «изменилось» и «важно» (любая колода) -->
+                    <div id="exam-flash" class="exam-card">
+                        <span class="exam-section">Только отмеченные</span>
+                        <div id="exam-marks-filter" class="mark-seg" role="group" aria-label="Только отмеченные">
+                            <button type="button" data-value="" class="mark-pill mark-pill--all is-on" aria-pressed="true" onclick="examSetMarksFilter('')"><span class="mark-pill-text">Все</span></button>
+                            <button type="button" data-value="flash" class="mark-pill mark-pill--flash" aria-pressed="false" onclick="examSetMarksFilter('flash')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="mark-pill-text">Изменилось</span></button>
+                            <button type="button" data-value="star" class="mark-pill mark-pill--star" aria-pressed="false" onclick="examSetMarksFilter('star')"><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Важно</span></button>
+                            <button type="button" data-value="flash,star" class="mark-pill mark-pill--all" aria-pressed="false" onclick="examSetMarksFilter('flash,star')"><span class="material-symbols-outlined" aria-hidden="true">bolt</span><span class="material-symbols-outlined" aria-hidden="true">star</span><span class="mark-pill-text">Оба</span></button>
+                        </div>
+                        <p id="exam-flash-note" class="exam-note"></p>
+                        <details id="exam-changes-wrap">
+                            <summary class="exam-section cursor-pointer">Что изменилось</summary>
+                            <div id="exam-changes" class="flex flex-col gap-2 mt-2"></div>
+                        </details>
+                    </div>
+
+                    <details class="exam-card" id="exam-edit-wrap">
+                        <summary id="exam-add-summary" class="exam-section cursor-pointer">Добавить билеты или сменить дату</summary>
+                        <div class="flex flex-col gap-2 mt-2 select-text">
+                            <textarea id="exam-add-text" class="oq-modal-field" rows="3" placeholder="Новые билеты — по одному на строку"></textarea>
+                            <button id="exam-add-btn" type="button" class="oq-btn" onclick="examAddTickets()">Добавить билеты</button>
+                            <label class="exam-field">Дата экзамена
+                                <input id="exam-new-date" type="date" class="oq-modal-field" onchange="examChangeDate()">
+                            </label>
+                            <p id="exam-add-note" class="exam-note" aria-live="polite"></p>
+                        </div>
+                    </details>
+
                     <button id="exam-sim-btn" type="button" class="oq-btn" onclick="examSimStart()">Симулятор: вытянуть билет</button>
 
                     <div id="exam-missing-wrap" class="hidden flex flex-col gap-2">
-                        <h4 class="exam-section">Нет в книге</h4>
-                        <p class="exam-note">Загрузи ещё один материал, где это есть, — недостающие билеты я найду заново сам. Или проверь после загрузки вручную.</p>
-                        <button type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
+                        <h4 id="exam-missing-title" class="exam-section">Нет в книге</h4>
+                        <p id="exam-missing-note" class="exam-note">Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.</p>
+                        <button id="exam-rematch-btn" type="button" class="oq-btn" onclick="examRematch()">Проверить заново</button>
                         <div id="exam-missing" class="flex flex-col gap-2"></div>
                     </div>
 
                     <div class="flex flex-col gap-2">
-                        <h4 class="exam-section">Все билеты</h4>
+                        <h4 id="exam-list-title" class="exam-section">Все билеты</h4>
                         <ol id="exam-list" class="exam-list"></ol>
                     </div>
+                </div>
+
+                <!-- 4. Билет по пунктам: тезисы эталона, темы, изменения -->
+                <div id="exam-ticket" class="hidden flex flex-col gap-3 select-text">
+                    <p id="exam-ticket-title" class="text-sm font-semibold leading-snug"></p>
+                    <p id="exam-ticket-nodes" class="exam-note"></p>
+                    <ol id="exam-ticket-points" class="exam-sim-list"></ol>
+                    <div id="exam-ticket-marks" class="flex gap-2"></div>
+                    <div id="exam-ticket-changes" class="flex flex-col gap-2"></div>
                 </div>
 
                 <!-- 3. Симулятор: случайный билет, таймер, проверка по тезисам -->
                 <div id="exam-sim" class="hidden flex flex-col gap-3 select-text">
                     <div id="exam-sim-timer" class="exam-sim-timer">15:00</div>
                     <p id="exam-sim-question" class="text-sm font-semibold leading-snug"></p>
-                    <textarea id="exam-sim-answer" class="oq-modal-field" rows="10" maxlength="6000" placeholder="Напиши ответ так, как сказал бы на экзамене"></textarea>
+                    <textarea id="exam-sim-answer" class="oq-modal-field" rows="10" maxlength="6000" placeholder="Напишите ответ так, как сказали бы на экзамене"></textarea>
                     <div id="exam-sim-result" class="hidden flex flex-col gap-2"></div>
                 </div>
             </div>

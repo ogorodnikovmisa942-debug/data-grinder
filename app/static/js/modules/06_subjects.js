@@ -101,7 +101,7 @@ window.shareSubjectDeck = async function(subjectSlug) {
         const shareUrl = data.share_url;
         const deckTitle = data.title || subjectLabel(subjectSlug);
         const totalCards = data.total_cards || 0;
-        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Открой ссылку для добавления в бота:`;
+        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Откройте ссылку для добавления в бота:`;
         const tgShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareMsg)}`;
         
         if (window.Telegram?.WebApp?.openTelegramLink) {
@@ -197,7 +197,7 @@ window.exportSubjectAnki = async function(mode) {
         setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
         console.error('Сбой экспорта в Anki:', e);
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
     }
 };
 
@@ -266,7 +266,7 @@ window.closeSubjectRenameModal = function() {
 
 window.submitSubjectRename = async function() {
     const oldSub = (document.getElementById('rename-old-subject')?.value || '').trim().toLowerCase();
-    const newSub = (document.getElementById('rename-new-input')?.value || '').trim().toLowerCase();
+    const newSub = window.normalizeSubjectName(document.getElementById('rename-new-input')?.value);
     
     if (!oldSub || !newSub) {
         alert("Название предмета не может быть пустым.");

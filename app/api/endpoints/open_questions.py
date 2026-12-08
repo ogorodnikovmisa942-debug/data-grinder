@@ -15,6 +15,7 @@ from app.database.session import get_db
 from app.services.card_db_sync import check_experiment_lock
 from app.services.graph_service import resolve_subject_alias
 from app.services.open_policy import OPEN_MODES, normalize_mode
+from app.services.blur_markup import strip_blur_markup
 from app.services.open_answer import (
     MAX_ANSWER_CHARS, derive_key_points, grade_answer, parse_questions, points_from_bullets,
 )
@@ -101,9 +102,9 @@ async def import_questions(
     items = parse_questions(payload.text)
     if not items:
         raise HTTPException(status_code=400, detail="Не нашёл ни одного вопроса. Разделяйте вопросы пустой строкой.")
-    subject = resolve_subject_alias(payload.subject.strip().lower())
-    if not subject:
+    if not payload.subject.strip():
         raise HTTPException(status_code=400, detail="Выберите предмет.")
+    subject = resolve_subject_alias(payload.subject)
 
     phrase = Phrase(text=payload.title.strip() or "Вопросы", subject=subject, user_id=current_user)
     db.add(phrase)
@@ -147,6 +148,6 @@ async def check_open_answer(
     )).scalar_one_or_none()
     if not card:
         raise HTTPException(status_code=404, detail="Карточка не найдена")
-    result = grade_answer(payload.answer, card.key_points, card.translation)
-    result["reference"] = card.translation or ""
+    result = grade_answer(payload.answer, card.key_points, strip_blur_markup(card.translation))
+    result["reference"] = strip_blur_markup(card.translation) or ""
     return result

@@ -14,7 +14,7 @@ let kgViewMode = (() => {
 let kgFocusId = null;     // тема в центре «Фокуса»
 let kgSunZoom = null;     // приближённая тема в «Кругах»
 
-const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'ты здесь', open: 'открыто', lock: 'закрыто' };
+const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'вы здесь', open: 'открыто', lock: 'закрыто' };
 
 window.setKgViewMode = function(mode) {
     kgViewMode = KG_VIEWS.includes(mode) ? mode : 'path';
@@ -136,13 +136,13 @@ function kgRenderPath(M, el) {
             step++;
             const inner = icon[s] ? `<span class="material-symbols-outlined" aria-hidden="true">${icon[s]}</span>` : (n.tier === 3 ? '?' : step);
             const catHtml = s === 'cur' && cat
-                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">ты здесь</span>`
+                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">вы здесь</span>`
                 : '';
             return `<div class="kgp-stop"><button type="button" class="kgp-node kgp-${s}${n.tier === 1 ? ' kgp-topic' : ''}" style="left:${x}%" data-kgnode="${escapeHTML(String(n.id))}"
                 aria-label="${escapeHTML(n.name)}: ${KG_ST_NAMES[s]}">${inner}</button>
                 <div class="kgp-cap" style="left:${x}%">${escapeHTML(n.name)}</div>${catHtml}</div>`;
         }).join('');
-        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · ты здесь' : ''}</small>
+        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · вы здесь' : ''}</small>
             <div class="kgp-bar"><i style="width:${Math.round(100 * done / sec.nodes.length)}%"></i></div></div><div class="kgp-trail">${stops}</div>`;
     }).join('');
     el.appendChild(sc);
@@ -179,7 +179,7 @@ function kgRenderFocus(M, el) {
     html += `<button type="button" class="kgf-node kgf-center kgf-${M.st(c)}" style="left:${cx}px;top:${cy}px" data-kgopen="1">${escapeHTML(c.name)}<small>${tierName(c)} · ${KG_ST_NAMES[M.st(c)]}</small></button>`;
     html += pos.map(p => `<button type="button" class="kgf-node kgf-${M.st(p.n)}" style="left:${p.px}px;top:${p.py}px" data-kgfocus="${escapeHTML(String(p.n.id))}">${escapeHTML(p.n.name)}<small>${escapeHTML(p.rel)}</small></button>`).join('');
     html += `<div class="kgf-foot">${nb.length ? 'Тап по соседу — перейти к нему. Тап по центру — урок и карточки.' : 'У этой темы нет связей в карте.'}
-        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «ты здесь»</button>' : ''}</div>`;
+        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «вы здесь»</button>' : ''}</div>`;
     el.innerHTML = html;
     el.querySelectorAll('[data-kgfocus]').forEach(b => b.addEventListener('click', () => {
         kgFocusId = b.dataset.kgfocus;

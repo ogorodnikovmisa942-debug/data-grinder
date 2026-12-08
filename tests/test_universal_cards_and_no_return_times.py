@@ -32,7 +32,6 @@ def test_frontend_bundle_sync_and_new_ui_primitives():
     for token in (
         'id="lesson-visual-slot"',
         'id="card-front-speak-pill"',
-        'id="card-sec-scaffold-btn"',
         'id="card-sec-reveal-btn"',
         'id="card-example-speak-btn"',
         'id="card-view-speak-btn"',

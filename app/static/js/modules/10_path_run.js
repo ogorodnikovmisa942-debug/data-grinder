@@ -62,52 +62,52 @@ function describePathStep(step, isFirst) {
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} на повторение`,
                 say: isFirst
-                    ? 'Начнём с разминки: вспомним то, что пора повторить. Это быстро.'
-                    : 'Ещё один короткий подход повторений — и дальше.',
+                    ? 'Сначала разминка.'
+                    : 'Ещё подход — и дальше.',
                 emo: 'talk'
             };
         case 'cards':
             return {
                 name: `«${step.node_name}» · ${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')}`,
-                say: 'Закрепим тему на карточках: вспоминать сразу после урока полезнее, чем перечитывать.',
+                say: 'Закрепим, пока свежо.',
                 emo: 'happy'
             };
         case 'intro':
             return {
                 name: step.node_name || 'Знакомство с курсом',
-                say: 'Прежде чем начнём — короткая экскурсия: сколько здесь материала, из каких частей он состоит и в каком порядке мы пойдём. Пара минут, без вопросов.',
+                say: 'Сначала карта курса. Пара минут.',
                 emo: 'talk'
             };
         case 'lesson':
             return {
                 name: step.cards ? `${step.node_name} · ${step.cards} ${pathRunPlural(step.cards, 'карточка', 'карточки', 'карточек')}` : step.node_name,
-                say: 'Новая тема! Сначала угадай ответ, потом я объясню. Минуты три.',
+                say: 'Новая тема. Сначала угадать.',
                 emo: 'surprised'
             };
         case 'practice':
             return {
                 name: `${n} ${pathRunPlural(n, 'задание', 'задания', 'заданий')} вперемешку`,
                 say: step.plan_id
-                    ? 'Практика по темам билетов: учимся отличать похожее. Ошибаться здесь нормально.'
-                    : 'Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально.',
+                    ? 'Похожее по билетам. Ошибаться можно.'
+                    : 'Отличаем похожее. Ошибаться можно.',
                 emo: 'think'
             };
         case 'recap':
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} из выученного сегодня`,
-                say: 'Последний подход: вспомним ещё раз то, что учили сегодня. После паузы это запоминается заметно крепче.',
+                say: 'Последний повтор на сегодня.',
                 emo: 'happy'
             };
         case 'ticket':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} письменно`,
-                say: 'Темы для билета пройдены — теперь сам билет. Ответь своими словами, как на экзамене, а я сверю с ключевыми тезисами.',
+                say: 'Теперь сам билет. Своими словами.',
                 emo: 'think'
             };
         case 'drill':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} на прогон`,
-                say: 'Экзамен скоро — прогоняем билеты. Начнём с тех, что держатся слабее всего.',
+                say: 'Прогоняем слабые билеты.',
                 emo: 'surprised'
             };
         default:
@@ -190,7 +190,7 @@ async function fetchPathStep(done) {
 
 pathRun.start = async function(subject, opts = {}) {
     if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
+        alert('Сначала выберите предмет.');
         return;
     }
     triggerHaptic('medium');
@@ -396,7 +396,7 @@ pathRun.finish = function(result) {
             secondaryLabel = 'Хватит на сегодня';
             pathRun.onDoneGo = () => pathRun.start(subject, { scope: 'topic', extra: true });
         } else {
-            say = 'Новых тем пока нет: следующие откроются, когда освоишь пройденные в повторениях.';
+            say = 'Новых тем пока нет: следующие откроются, когда освоите пройденные в повторениях.';
         }
         setPathRunView({ say, emo: result.reason === 'topic_done' ? 'proud' : 'sleepy', goLabel, secondaryLabel });
         return;
@@ -418,7 +418,7 @@ pathRun.finish = function(result) {
     const reasonText = {
         reviews_left: 'Остальные повторения лучше оставить на потом — короткие подходы работают лучше марафона.',
         limit: 'Норма новых тем на сегодня закрыта — мозгу нужно время, чтобы всё улеглось.',
-        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляни завтра.'
+        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляните завтра.'
     }[result.reason] || '';
     const nextUp = result.next_up ? ` Дальше по пути: «${result.next_up}».` : '';
     const canExtra = result.reason === 'limit' && result.next_up;
@@ -508,7 +508,7 @@ function renderStarterExam(exam) {
     if (!el || !text) return;
     el.classList.toggle('starter-exam-on', !!exam.active);
     if (!exam.active) {
-        text.textContent = 'Готовишься к экзамену? Загрузи билеты';
+        text.textContent = 'Готовитесь к экзамену или зачёту? Загрузите вопросы';
     } else if (exam.status === 'matching') {
         text.textContent = 'Разбираю билеты…';
     } else if (exam.status === 'failed') {
@@ -517,9 +517,13 @@ function renderStarterExam(exam) {
         const t = exam.tickets || {};
         const d = exam.days_left;
         const ready = exam.readiness ? ` · готовность ${exam.readiness.percent}%` : '';
+        const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
+            ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
+        const f = typeof examMarksFilter === 'function' ? examMarksFilter(exam.subject || activeRunSubject()) : '';
+        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? 'важное' : 'изменившееся')).join(' и ')}` : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
-            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready} · закреплено ${t.strong || 0} из ${t.ok || 0}`;
+            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
     }
 }
 
@@ -531,9 +535,7 @@ async function refreshStarterPriority(subject) {
     if (!el || !text) return;
     el.classList.add('hidden');
     try {
-        const res = await apiFetch('/api/exams/priorities');
-        if (!res.ok) return;
-        const items = (await res.json()).items || [];
+        const items = (await apiGetJson('/api/exams/priorities', { ttl: 30000 })).items || [];
         if (items.length < 2 || items[0].subject === subject) return;
         const top = items[0];
         starterPrioritySubject = top.subject;
@@ -550,15 +552,13 @@ window.switchToPrioritySubject = function() {
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
 
-const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузи учебник, конспект или лекцию — '
+const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузите учебник, конспект или лекцию — '
     + 'разложу материал на темы, уроки и карточки и составлю план по дням. Потом можно добавить билеты.';
 
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
 async function starterDeckState(subject) {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`);
-        if (!res.ok) return null;
-        const d = await res.json();
+        const d = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`, { ttl: 10000 });
         return { total: d.total_cards || 0, newToday: d.new_remaining_today || 0 };
     } catch (_) { return null; }
 }
@@ -641,7 +641,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         }
         // Приветствие — только когда список точно загружен и пуст: при сбое сети старому пользователю его не показываем
         if (attempt < 3) setTimeout(() => refreshPathRunButton(attempt + 1), 700);
-        else renderStarter({ say: 'Выбери предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
+        else renderStarter({ say: 'Выберите предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
         return;
     }
     try {
@@ -649,9 +649,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         renderStarterExam(exam);
         refreshStarterPriority(subject);
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
-        const res = await apiFetch(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`);
-        if (!res.ok) return;
-        const step = await res.json();
+        const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };
         if (scope === 'exam' && step.type === 'done') {
             const ex = examDoneView(step);
@@ -663,7 +661,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
             if (deck && !deck.total) {
                 starterPreview = { subject, step, scope, at: Date.now(), action: 'upload' };
                 renderStarter({
-                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавь учебник, конспект или лекцию — разложу на темы и карточки.`,
+                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавьте учебник, конспект или лекцию — разложу на темы и карточки.`,
                     emo: 'talk', goLabel: 'Добавить материал'
                 });
                 return;
@@ -731,9 +729,9 @@ const DAY_RHYTHMS_BY_MOOD = {
     hard: [{ every: 44, count: 3, kind: 'sprinkle' }]
 };
 const DAY_LINES = {
-    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь тобой — правда.', 'Чисто сработано. Память скажет спасибо.'],
+    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь вами — правда.', 'Чисто сработано. Память скажет спасибо.'],
     good: ['Хороший день. Что шаталось — завтра повторим.', 'Шаг за шагом — так и учатся. Мур.', 'Норма закрыта. Теперь можно отдыхать с чистой совестью.'],
-    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — ты здесь и не бросаешь.']
+    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — вы здесь и не бросаете.']
 };
 
 // Настроение по итогам дня: точность важнее числа карточек, но по трём ответам выводов не делаем
@@ -749,7 +747,7 @@ function daySayText(mood, t) {
     const pool = DAY_LINES[mood] || DAY_LINES.good;
     let line = pool[Math.floor(Math.random() * pool.length)];
     const streak = t.streak || 0;
-    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломай цепочку.`;
+    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломайте цепочку.`;
     return line;
 }
 

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey, JSON, Index, Text, UniqueConstraint, func
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey, JSON, Index, Text, UniqueConstraint, LargeBinary, func
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.database.session import Base
@@ -81,6 +81,18 @@ class Card(Base):
     answer_type = Column(String, nullable=True)   # term | date | number | organ | rule | criterion
     key_points = Column(JSON, nullable=True)      # открытые вопросы: [{"text", "variants": [...], "weight"}] для проверки без ИИ
     distractors = Column(JSON, nullable=True)     # 3 правдоподобных неверных ответа того же answer_type
+    # Гиперкоррекция: до урока ученик уверенно ошибся в вопросе предтеста об этой карточке — первое повторение чуть раньше (app/services/pretest.py)
+    hypercorrection = Column(Boolean, default=False, nullable=True)
+
+    # Карточка из понимания: на каком экране урока человек ошибся или удивился (такие карточки идут первыми),
+    # «не нужна» (отложена, не удалена) и своя аналогия с отметкой, где она ломается
+    lesson_flag = Column(String(16), nullable=True)                 # erred | surprised
+    is_suspended = Column(Boolean, default=False, nullable=True)    # отклонена человеком: в очередь не попадает
+    user_analogy = Column(JSON, nullable=True)                      # {"text", "breaks", "checked", "at"}
+    # Готовые колоды: карточка про то, что изменилось в законодательстве («⚡»); значение — id изменения из колоды
+    change_id = Column(String(40), nullable=True, index=True)
+    # Пометки пользователя: список кодов «flash» (⚡ изменилось), «star» (★ важно); change_id тоже считается «flash»
+    marks = Column(JSON, nullable=True)
 
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")
@@ -175,6 +187,11 @@ class UserSetting(Base):
     timezone = Column(String(64), nullable=True)  # IANA, например Europe/Moscow: границы суток и уведомления
     plan = Column(String(12), nullable=True)      # free | paid (пусто = free); пока нет оплаты, выставляет администратор
     plan_until = Column(DateTime, nullable=True)  # платный тариф действует до этого момента (пусто = без срока)
+    # Свой ключ ИИ (OpenAI-совместимый API): нарезка за счёт пользователя. Ключ хранится зашифрованным (app/services/user_ai_key.py)
+    # и наружу отдаётся только замаскированным
+    ai_key_enc = Column(Text, nullable=True)
+    ai_base_url = Column(String(200), nullable=True)   # пусто — DeepSeek
+    ai_model = Column(String(64), nullable=True)       # пусто — deepseek-flash
 
 
 class GenerationJob(Base):
@@ -239,6 +256,25 @@ class AiTelemetryLog(Base):
     status = Column(String(32), default="success", nullable=False)  # success, json_parse_error, rate_limit, fallback_cascade, failed
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+    stage = Column(String(24), nullable=True)      # этап нарезки: map, cards, facts, audit, lesson… (сравнение моделей по цене)
+    paid_by = Column(String(8), nullable=True)     # "user" — вызов на ключе пользователя (не расход владельца); пусто — владелец
+
+
+class PathCache(Base):
+    """Готовая нарезка материала: тот же текст с теми же настройками и моделями не режется повторно, карточки копируются
+    в таблицы нового владельца (app/services/ai_gateway/path_cache.py)."""
+    __tablename__ = "path_cache"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    cache_key = Column(String(64), unique=True, index=True, nullable=False)
+    text_hash = Column(String(64), index=True, nullable=False)
+    owner_user_id = Column(String(64), nullable=False, index=True)   # чья задача построила нарезку
+    result_z = Column(LargeBinary, nullable=False)                   # результат build_learning_path, JSON в zlib
+    cards_count = Column(Integer, default=0, nullable=False)
+    cost_usd = Column(Float, default=0.0, nullable=False)            # сколько стоила нарезка (сэкономлено при каждом попадании)
+    hits = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    last_hit_at = Column(DateTime, nullable=True)
 
 
 class InviteCode(Base):
@@ -377,6 +413,8 @@ class KnowledgeNode(Base):
     facts = Column(JSON, nullable=True)                 # «Конспект темы»: [строка, ...] — факты книги, которых нет в карточках (урок их не пересказывает)
     kind = Column(String(16), nullable=False, default="core", server_default="core")  # core | background (справка: история, предыстория)
     source_id = Column(Integer, ForeignKey("sources.id", ondelete="SET NULL"), nullable=True, index=True)  # NULL: общий узел курса (вводный урок)
+    # Предтест темы: {"items": [вопросы], "misconceptions": [типичные ошибки новичков — кэш для перегенерации]} (pretest_builder.py)
+    pretest = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     def to_dict(self) -> dict:
@@ -427,6 +465,27 @@ class NodeProgress(Base):
     lesson_done_at = Column(DateTime, nullable=True)
 
 
+class PretestAttempt(Base):
+    """Ответ на вопрос предтеста до урока: догадка своими словами, выбранный вариант, верно ли и насколько уверен.
+    По этим записям считается доля верных ответов на вопрос: слишком очевидный вопрос (> 70% верных) идёт на перегенерацию."""
+    __tablename__ = "pretest_attempts"
+    __table_args__ = (
+        Index("ix_pretest_attempts_user_node", "user_id", "node_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    node_id = Column(Integer, ForeignKey("knowledge_nodes.id", ondelete="CASCADE"), nullable=True, index=True)
+    question_id = Column(String(40), nullable=False, index=True)   # устойчивый id вопроса (хэш текста): общий у копий курса
+    kind = Column(String(12), nullable=False, default="choice")    # choice | number | order
+    guess = Column(Text, nullable=True)                            # догадка своими словами до вариантов (пусто — «Не знаю»)
+    choice = Column(JSON, nullable=True)                           # индекс варианта | число | порядок индексов
+    correct = Column(Boolean, nullable=False, default=False)
+    confidence = Column(String(8), nullable=True)                  # sure | unsure | NULL (не отмечено)
+    time_ms = Column(Integer, nullable=True)                       # от показа вопроса до ответа
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
 class ExamPlan(Base):
     """Подготовка к экзамену по билетам: список вопросов, дата экзамена и состояние разбора."""
     __tablename__ = "exam_plans"
@@ -444,6 +503,8 @@ class ExamPlan(Base):
     error = Column(String, nullable=True)
     cost_usd = Column(Float, nullable=False, default=0.0)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+    # План из готовой колоды: {"deck_id", "plan": [{"day", "tickets", "todo"}], "changes": [{"id", "what", "before", "now"}]}
+    deck_meta = Column(JSON, nullable=True)
 
 
 class ExamTicket(Base):
@@ -459,3 +520,60 @@ class ExamTicket(Base):
     node_ids = Column(JSON, nullable=False, default=list)  # темы графа, нужные для ответа
     status = Column(String(16), nullable=False, default="pending")  # pending | ok | missing | skipped
     card_id = Column(Integer, ForeignKey("cards.id", ondelete="SET NULL"), nullable=True)
+    changes = Column(JSON, nullable=True)                # готовая колода: id изменений («⚡»), которые затрагивают билет
+    marks = Column(JSON, nullable=True)                  # пометки пользователя: «flash», «star»
+
+
+class ClientRequest(Base):
+    """Идемпотентность записей с телефона: клиент присылает свой id запроса, повторная отправка (после обрыва связи)
+    не записывается второй раз. Живёт недолго: старые записи чистятся (см. client_requests.purge_old)."""
+    __tablename__ = "client_requests"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_id", name="uq_client_requests_user_client"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    client_id = Column(String(64), nullable=False)
+    kind = Column(String(24), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False, index=True)
+
+
+class LearningEvent(Base):
+    """Журнал учебных событий для аналитики: чтение экранов урока (вариант подачи текста, время, пропуски), ответы,
+    «удивило», своя аналогия, переписанные и отклонённые карточки. Без внешних ключей: аналитика переживает удаление материала."""
+    __tablename__ = "learning_events"
+    __table_args__ = (
+        Index("ix_learning_events_kind_created", "kind", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    subject = Column(String, nullable=True)
+    node_id = Column(Integer, nullable=True, index=True)
+    card_id = Column(Integer, nullable=True)
+    kind = Column(String(24), nullable=False)          # open | screen | skip | typing_skip | answer | surprise | analogy | close | complete | card_rewrite | card_reject | card_restore
+    variant = Column(String(16), nullable=True)        # typing | instant | compressed
+    screen = Column(Integer, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    words = Column(Integer, nullable=True)
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class LearnerContext(Base):
+    """Зачем человек учит предмет и что уже знает: спрашивается один раз на предмет (можно пропустить) и уходит в генерацию
+    примеров урока и в проверку своей аналогии."""
+    __tablename__ = "learner_contexts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "subject", name="uq_learner_contexts_user_subject"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    subject = Column(String, nullable=False)
+    goal = Column(Text, nullable=True)
+    known = Column(Text, nullable=True)
+    skipped = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, nullable=False)

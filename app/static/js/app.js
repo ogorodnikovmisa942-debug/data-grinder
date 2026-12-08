@@ -104,14 +104,85 @@ async function apiFetch(url, options = {}) {
     if (!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         opts.signal = AbortSignal.timeout(12000);
     }
-    
-    return fetch(url, opts);
+
+    const method = String(opts.method || 'GET').toUpperCase();
+    let res;
+    try {
+        res = await fetch(url, opts);
+    } catch (e) {
+        // Сети нет или она не ответила: показываем тихую отметку вместо ошибок, ответы лежат в очереди
+        if (e && (e.name === 'TypeError' || e.name === 'TimeoutError')) setNetworkState(false);
+        throw e;
+    }
+    setNetworkState(true);
+    // Любая успешная запись меняет состояние на сервере: ранее прочитанное (план, счётчики, следующий шаг) устарело
+    if (method !== 'GET' && method !== 'HEAD' && res.ok) apiInvalidate();
+    return res;
 }
+
+// ============================================================================
+// СЕТЬ: отметка «нет сети» и короткая память для повторяющихся чтений (смена экранов не должна перезапрашивать одно и то же)
+// ============================================================================
+let networkOnline = true;
+function setNetworkState(online) {
+    if (networkOnline === online) return;
+    networkOnline = online;
+    if (typeof renderAnswerSyncBadge === 'function') renderAnswerSyncBadge();
+    if (online && typeof flushAnswerQueue === 'function' && answerQueue.length && !answerFlushing) flushAnswerQueue(true);
+}
+
+const apiCache = new Map();      // url -> { t, data }
+const apiLastGood = new Map();   // url -> data: на случай обрыва связи показываем последнее известное
+const apiInflight = new Map();   // url -> Promise: одинаковые запросы подряд идут одним
+let apiCacheGen = 0;
+
+function apiInvalidate() {
+    apiCacheGen++;
+    apiCache.clear();
+    apiInflight.clear();
+}
+window.apiInvalidate = apiInvalidate;
+
+// JSON по GET с короткой памятью (ttl, мс). Сбой сети при stale=true отдаёт последнее известное значение;
+// ответ сервера с ошибкой (4xx/5xx) всегда бросает исключение со status.
+window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
+    const hit = apiCache.get(url);
+    if (hit && Date.now() - hit.t < ttl) return hit.data;
+    if (apiInflight.has(url)) return apiInflight.get(url);
+    const gen = apiCacheGen;
+    const p = (async () => {
+        let res;
+        try {
+            res = await apiFetch(url);
+        } catch (e) {
+            if (stale && apiLastGood.has(url)) return apiLastGood.get(url);
+            throw e;
+        }
+        if (!res.ok) {
+            const err = new Error(`HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+        }
+        const data = await res.json();
+        apiLastGood.set(url, data);
+        if (gen === apiCacheGen) apiCache.set(url, { t: Date.now(), data });
+        return data;
+    })();
+    apiInflight.set(url, p);
+    try { return await p; } finally { if (apiInflight.get(url) === p) apiInflight.delete(url); }
+};
 
 // ============================================================================
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
 // confirm() остаётся системным: там нужен ответ пользователя.
 // ============================================================================
+// Название предмета в канонической форме, как на сервере (graph_service.canonical_subject_text): «/» и «\\» → «-», «?» и «#» убираются,
+// пробелы схлопываются. Источник истины — сервер; это лишь чтобы адрес запроса не ломался.
+window.normalizeSubjectName = function(value) {
+    return String(value == null ? '' : value).normalize('NFC')
+        .replace(/\s*[\/\\]\s*/g, '-').replace(/[?#]/g, '')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+};
 window.nativeAlert = window.alert.bind(window);
 window.showToast = function(message, kind = 'info') {
     try {
@@ -150,6 +221,8 @@ window.alert = function(message) {
 // ============================================================================
 // НАДЁЖНАЯ ОТПРАВКА ОТВЕТОВ: очередь в localStorage, повторы, идемпотентность (client_id)
 // Ответ ставится в очередь сразу, уходит на сервер по порядку; при сбое сети остаётся и уходит позже.
+// В очереди — ответы на карточки (/api/answer) и записи урока (предтест, прохождение, события): у записи есть url.
+// Сервер по client_id узнаёт повтор и не записывает его второй раз.
 // ============================================================================
 const ANSWER_QUEUE_KEY = 'dg_answer_queue_v1';
 const ANSWER_QUEUE_MAX = 500;
@@ -158,6 +231,7 @@ let answerFlushing = false;
 let answerRetryTimer = null;
 let answerRetryDelay = 4000;
 let answerLastFailed = false;
+const answerWaiters = new Map();   // client_id -> resolve: кто ждёт исхода конкретной записи ('sent' | 'queued' | 'rejected')
 
 function newClientId() {
     try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (_) {}
@@ -172,34 +246,45 @@ function restoreAnswerQueue() {
     try {
         const raw = localStorage.getItem(ANSWER_QUEUE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.card_id && x.client_id).slice(-ANSWER_QUEUE_MAX);
+        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.client_id && (x.card_id || x.url)).slice(-ANSWER_QUEUE_MAX);
     } catch (_) { answerQueue = []; }
 }
 
+function settleWaiter(clientId, outcome) {
+    const w = answerWaiters.get(clientId);
+    if (w) { answerWaiters.delete(clientId); w(outcome); }
+}
+
+// Тихая отметка вверху (внизу перекрывала кнопки ответа): нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
-    if (!pending || !answerLastFailed) {
+    if (networkOnline && (!pending || !answerLastFailed)) {
         if (el) el.remove();
         return;
     }
+    if (!document.body) return;
     if (!el) {
         el = document.createElement('button');
         el.id = 'answer-sync-badge';
         el.type = 'button';
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
-        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
-            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:8px 14px;border-radius:16px;border:1px solid #f59e0b;background:#1c1917;color:#fbbf24;font:600 12px/1.3 monospace;cursor:pointer;';
+        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--tg-safe-top,0px) + 10px);z-index:9999;' +
+            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
+            'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);
         document.body.appendChild(el);
     }
-    el.textContent = `Не отправлено ответов: ${pending}. Нажмите, чтобы повторить`;
+    el.textContent = pending
+        ? `Нет сети, ответы сохранятся (${pending})`
+        : 'Нет сети, ответы сохранятся';
 }
 
 function scheduleAnswerRetry() {
     answerLastFailed = true;
     renderAnswerSyncBadge();
+    answerQueue.forEach(it => settleWaiter(it.client_id, 'queued'));
     if (answerRetryTimer) return;
     answerRetryTimer = setTimeout(() => {
         answerRetryTimer = null;
@@ -216,13 +301,15 @@ async function flushAnswerQueue(manual = false) {
     try {
         while (answerQueue.length) {
             const item = answerQueue[0];
+            const url = item.url || '/api/answer';
+            const opts = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item.url ? { ...(item.body || {}), client_id: item.client_id } : item)
+            };
             let res;
             try {
-                res = await apiFetch('/api/answer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(item)
-                });
+                res = item.url ? await apiFetch(item.url, opts) : await apiFetch('/api/answer', opts);
             } catch (_) {
                 scheduleAnswerRetry();
                 return;
@@ -232,11 +319,13 @@ async function flushAnswerQueue(manual = false) {
                 persistAnswerQueue();
                 sentAny = true;
                 answerRetryDelay = 4000;
+                settleWaiter(item.client_id, 'sent');
             } else if (res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status)) {
-                // Ответ невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
-                console.warn('[Data Grinder] Ответ отклонён сервером, пропускаю:', res.status, item.card_id);
+                // Запись невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
+                console.warn('[Data Grinder] Запись отклонена сервером, пропускаю:', res.status, url);
                 answerQueue.shift();
                 persistAnswerQueue();
+                settleWaiter(item.client_id, 'rejected');
             } else {
                 scheduleAnswerRetry();
                 return;
@@ -252,12 +341,27 @@ async function flushAnswerQueue(manual = false) {
     }
 }
 
-// Единая точка отправки ответа: ставит в очередь и запускает отправку
-window.queueAnswer = function(payload) {
-    answerQueue.push({ ...payload, client_id: newClientId(), answered_at: Date.now() });
+function pushQueueItem(item) {
+    answerQueue.push(item);
     if (answerQueue.length > ANSWER_QUEUE_MAX) answerQueue.shift();
     persistAnswerQueue();
+    apiInvalidate();   // состояние на сервере вот-вот изменится: прочитанное раньше (счётчики, следующий шаг) устарело
+}
+
+// Единая точка отправки ответа на карточку: ставит в очередь и запускает отправку
+window.queueAnswer = function(payload) {
+    pushQueueItem({ ...payload, client_id: newClientId(), answered_at: Date.now() });
     return flushAnswerQueue();
+};
+
+// Запись урока и т.п. через ту же очередь: { url, body }. Возвращает 'sent' (дошла), 'queued' (нет сети: сохранена,
+// уйдёт сама) или 'rejected' (сервер не принял). Тот же client_id при повторе: сервер не запишет дважды.
+window.queueRequest = function(url, body) {
+    const clientId = newClientId();
+    const outcome = new Promise(resolve => answerWaiters.set(clientId, resolve));
+    pushQueueItem({ url, body: body || {}, client_id: clientId, queued_at: Date.now() });
+    flushAnswerQueue();
+    return outcome;
 };
 
 restoreAnswerQueue();
@@ -276,7 +380,8 @@ async function syncUserTimezone() {
     } catch (_) {}
 }
 window.addEventListener('load', () => { setTimeout(syncUserTimezone, 1500); });
-window.addEventListener('online', () => flushAnswerQueue(true));
+window.addEventListener('online', () => { setNetworkState(true); flushAnswerQueue(true); });
+window.addEventListener('offline', () => setNetworkState(false));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushAnswerQueue(); });
 window.addEventListener('load', () => { if (answerQueue.length) flushAnswerQueue(); });
 
@@ -699,11 +804,12 @@ window.detectCardDomain = function(card) {
     const hasPinyinCue = /(пиньин|pinyin|тон|tone|hsk)/i.test(sec);
     const isLanguage = hasHanzi || hasKana || hasHangul || langSubMatch || hasPinyinCue;
 
-    const isLaw = !isLanguage && (
+    const isQuestionDeckCard = /^(?:вопрос|билет)\s+\d+$/i.test(sec.trim());   // карточки колоды вопросов: свои подписи, без «НОРМА»
+    const isLaw = !isLanguage && !isQuestionDeckCard && (
         /(law|право|гк\b|ук\b|апк\b|гпк\b|упк\b|коап|конст|суд|юрис|арбитраж|кодекс)/i.test(sub)
         || /(?:^|[\s(])(ст\.|ч\.\s*\d+|п\.\s*\d+|гк\s*рф|ук\s*рф|апк\s*рф|гпк\s*рф|фз\s*№|конституц|правовая\s+норма|законодатель)/i.test(q + ' ' + sec + ' ' + trans)
     );
-    const isStem = !isLanguage && !isLaw && (
+    const isStem = !isLanguage && !isLaw && !isQuestionDeckCard && (
         /(phys|math|chem|bio|info|code|alg|calc|geom|mech|физ|хим|мат|инф|програм|алг|геом|механ)/i.test(sub)
         || /[=≈≤≥∑∫÷±→↔]/.test(sec)
         || /(формула|единица|СИ:|Дж|Вт|кг\/м|м\/с|моль|Ом)/i.test(sec + ' ' + trans)
@@ -849,6 +955,8 @@ window.splitSecondaryParts = function(secondary, domainInfo) {
         if (colonIdx > 0 && colonIdx <= 22) {
             label = chunk.slice(0, colonIdx).trim();
             value = chunk.slice(colonIdx + 1).trim() || chunk;
+        } else if (/^Билет\s+\d+$/i.test(chunk)) {
+            label = '';                                   // номер билета из готовой колоды — не норма
         } else if (idx === 0) {
             label = d.key === 'language'
                 ? (d.isChinese ? 'Пиньинь' : 'Чтение')
@@ -944,6 +1052,129 @@ window.toggleBlurToken = function(btn) {
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
 };
 
+// ---------- Размытие ключевых слов определения ----------
+// Разметка в ответе карточки: [[слово]] или **слово**. Без разметки слова выбираются автоматически и одинаково каждый раз.
+window.BLUR_MARK_RE = /\[\[(.+?)\]\]|\*\*(.+?)\*\*/gs;
+
+window.stripBlurMarkup = function(text) {
+    return String(text == null ? '' : text).replace(window.BLUR_MARK_RE, (m, a, b) => (a != null ? a : b));
+};
+
+window.BLUR_STOP_WORDS = new Set(`
+и в во не что он на я с со как а то все она так его но да ты к у же вы за бы по только ее мне было вот от меня еще нет о из ему
+теперь когда даже ну вдруг ли если уже или ни быть был него до вас нибудь опять уж вам ведь там потом себя ничего ей может они тут
+где есть надо ней для мы тебя их чем была сам чтоб без будто чего раз тоже себе под будет ж тогда кто этот того потому этого какой совсем
+ним здесь этом один почти мой тем чтобы нее сейчас были куда зачем всех никогда можно при наконец два об другой хоть после над больше
+тот через эти нас про всего них какая много разве три эту моя впрочем свою этой перед иногда чуть том нельзя такой им более
+всегда конечно всю между это этих этим этими которые который которая которое которых которого которому которой которым которыми котором
+являются является являться осуществляется осуществляются осуществляет осуществляют также либо лишь именно иной иные иных
+других другие своих свои своей свой своего своим могут должен должны должна должно будут любой любые каждый каждая
+каждое вся весь такие таких такое такая такого таким ими
+`.split(/\s+/).filter(Boolean));
+
+window.isDefinitionBlurEnabled = function() {
+    try { return localStorage.getItem('dg_def_blur') !== 'off'; } catch (_) { return true; }
+};
+
+window.BLUR_WORD_SRC = '[\\p{L}\\p{N}]+(?:[-\\u2011][\\p{L}\\p{N}]+)*';
+
+// Основа слова для грубого сравнения (первые 5 букв): «судоустройство» ~ «судоустройства»
+window.blurStem = function(w) {
+    return String(w || '').toLowerCase().replace(/ё/g, 'е').slice(0, 5);
+};
+
+// Диапазоны [start, end) в строке без разметки, которые надо размыть (детерминированно).
+window.pickBlurRanges = function(plain, question, count) {
+    const words = [];
+    const re = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let m;
+    while ((m = re.exec(plain)) !== null) words.push({ w: m[0], s: m.index, e: m.index + m[0].length });
+    const n = words.length;
+    if (n < 2) return [];
+    const k = Math.min(count != null ? count : Math.max(1, Math.min(3, Math.round(n / 12))), 3, n - 1);
+    if (k <= 0) return [];
+    const qStems = new Set();
+    const qRe = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let qm;
+    const qText = String(question || '');
+    while ((qm = qRe.exec(qText)) !== null) qStems.add(window.blurStem(qm[0]));
+    const freq = {};
+    words.forEach(x => { const st = window.blurStem(x.w); freq[st] = (freq[st] || 0) + 1; });
+    const cands = [];
+    words.forEach((x, i) => {
+        const low = x.w.toLowerCase().replace(/ё/g, 'е');
+        const hasDigit = /\p{N}/u.test(x.w);
+        if (window.BLUR_STOP_WORDS.has(low)) return;
+        if (!hasDigit && x.w.length < 4) return;
+        const st = window.blurStem(x.w);
+        let score = 0;
+        if (hasDigit) score += 6;
+        score += qStems.has(st) ? -6 : 4;
+        score += x.w.length >= 10 ? 4 : x.w.length >= 7 ? 3 : x.w.length >= 5 ? 2 : 1;
+        if (freq[st] > 1) score -= 2;
+        cands.push({ i, x, score, st });
+    });
+    cands.sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    const picked = [];
+    const usedStem = new Set();
+    const take = (allowAdjacent) => {
+        for (const c of cands) {
+            if (picked.length >= k) break;
+            if (picked.includes(c) || usedStem.has(c.st)) continue;
+            if (!allowAdjacent && picked.some(p => Math.abs(p.i - c.i) === 1)) continue;
+            picked.push(c);
+            usedStem.add(c.st);
+        }
+    };
+    take(false);
+    take(true);
+    return picked.sort((a, b) => a.i - b.i).map(c => [c.x.s, c.x.e]);
+};
+
+window.countBlurWords = function(s) {
+    return (String(s || '').match(new RegExp(window.BLUR_WORD_SRC, 'gu')) || []).length;
+};
+
+// HTML определения: ключевые слова скрыты нажимаемыми метками. Возвращает { html, count }.
+window.renderDefinitionHTML = function(card, opts = {}) {
+    const c = card || {};
+    const raw = String(c.translation || '');
+    const masked = opts.masked !== false;
+    const plain = window.stripBlurMarkup(raw);
+    const plainOut = { html: escapeHTML(plain), count: 0 };
+    if (!window.isDefinitionBlurEnabled()) return plainOut;
+    const qText = typeof formatClozePlain === 'function' ? formatClozePlain(String(c.text || '')) : String(c.text || '');
+    const isCloze = c.content_type === 'cloze' || /\{\{c\d+::/.test(String(c.text || ''));
+    const domain = window.detectCardDomain ? window.detectCardDomain(c) : null;
+    if (isCloze || (domain && domain.key === 'language')) return plainOut;
+
+    let ranges = [];
+    const re = new RegExp(window.BLUR_MARK_RE.source, 'gs');
+    let m, shift = 0;
+    while ((m = re.exec(raw)) !== null) {
+        const inner = m[1] != null ? m[1] : m[2];
+        const start = m.index - shift;
+        ranges.push([start, start + inner.length]);
+        shift += m[0].length - inner.length;
+    }
+    if (ranges.length) {
+        const marked = ranges.reduce((sum, r) => sum + window.countBlurWords(plain.slice(r[0], r[1])), 0);
+        if (marked >= window.countBlurWords(plain)) ranges = [];   // размечено всё — это не ключевые слова
+    }
+    if (!ranges.length) ranges = window.pickBlurRanges(plain, qText);
+    if (!ranges.length) return plainOut;
+
+    const cls = `blur-token ${masked ? 'is-masked' : 'is-revealed'}`;
+    let html = '', pos = 0;
+    ranges.forEach(([s, e]) => {
+        html += escapeHTML(plain.slice(pos, s));
+        html += `<button type="button" data-no-swipe class="${cls}" onclick="event.stopPropagation(); window.toggleBlurToken(this);" aria-label="Показать слово"><span class="blur-token-txt">${escapeHTML(plain.slice(s, e))}</span></button>`;
+        pos = e;
+    });
+    html += escapeHTML(plain.slice(pos));
+    return { html, count: ranges.length };
+};
+
 window.toggleCardScaffold = function(containerOrId, triggerBtn) {
     const container = typeof containerOrId === 'string'
         ? document.getElementById(containerOrId)
@@ -985,13 +1216,40 @@ window.toggleCardBlurScope = function(scopeOrId, triggerBtn) {
         t.classList.toggle('is-revealed', hasMasked);
     });
     if (triggerBtn) {
-        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть';
+        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть все';
         triggerBtn.classList.toggle('is-active', hasMasked);
     }
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
 };
 
 
+
+// --- Пометки «изменилось» и «важно»: один компонент везде (значок Material Symbols внутри пилюли) ---
+const MARK_META = {
+    flash: { icon: 'bolt', label: 'изменилось' },
+    star: { icon: 'star', label: 'важно' },
+};
+window.MARK_META = MARK_META;
+
+// Пилюля пометки. opts: label (true — с подписью), on (включена), tag ('span' | 'button'), attrs (строка атрибутов)
+function markPillHTML(k, opts) {
+    const o = opts || {};
+    const m = MARK_META[k];
+    if (!m) return '';
+    const tag = o.tag || 'span';
+    const cls = `mark-pill mark-pill--${k}${o.on ? ' is-on' : ''}${o.label ? '' : ' mark-pill--icon'}`;
+    const btn = tag === 'button' ? ` type="button" aria-pressed="${o.on ? 'true' : 'false'}"` : '';
+    const title = o.label ? '' : ` title="${m.label}" aria-label="${m.label}"`;
+    return `<${tag} class="${cls}"${btn}${title}${o.attrs ? ' ' + o.attrs : ''}><span class="material-symbols-outlined" aria-hidden="true">${m.icon}</span>${o.label ? `<span class="mark-pill-text">${m.label}</span>` : ''}</${tag}>`;
+}
+window.markPillHTML = markPillHTML;
+
+function markPillEl(k, opts) {
+    const t = document.createElement('template');
+    t.innerHTML = markPillHTML(k, opts);
+    return t.content.firstElementChild;
+}
+window.markPillEl = markPillEl;
 // ============================================================================
 // НАСТРОЙКА АДАПТИВНЫХ ПОДСКАЗОК FSRS
 // ============================================================================
@@ -1947,7 +2205,7 @@ window.teleportCurrentCardToGraph = function() {
             target = nodes.find(n => String(n.id) === String(card.organ_slug));
         }
         if (!target && card.translation) {
-            const tLower = card.translation.toLowerCase().trim();
+            const tLower = window.stripBlurMarkup(card.translation).toLowerCase().trim();
             target = nodes.find(n => n.name && n.name.toLowerCase().trim() === tLower);
             if (!target) {
                 target = nodes.find(n => n.name && (tLower.includes(n.name.toLowerCase()) || n.name.toLowerCase().includes(tLower)));
@@ -2094,7 +2352,7 @@ async function fetchActiveSession(mode = 'mixed') {
         currentSessionMode = mode;
         const run = (window.pathRun && window.pathRun.active) ? window.pathRun.sessionQuery() : null;
         const targetSub = run ? run.subject : currentSubject;
-        const runParams = run ? run.params : '';
+        const runParams = (run ? run.params : '') + (typeof examMarksParam === 'function' ? examMarksParam(targetSub) : '');
         const response = await apiFetch(`/api/session?subject=${encodeURIComponent(targetSub)}&mode=${mode}${runParams}`);
         if (!response.ok) {
             console.error("[Data Grinder] Сбой ответа сессии:", response.status);
@@ -2211,12 +2469,13 @@ function renderCurrentCard() {
 }
 
 // Кот на карточке знакомства: реплика по фазе + реакция на прошлый ответ
+// Кот — реакция в 1–6 слов, не инструкция: что делать, говорят кнопки
 const TRAIN_CAT_LINES = {
-    preview: 'Новое понятие. Прочитай ответ и пример, потом проверим себя.',
-    askPath: 'Помнишь из урока? Сначала вспомни ответ сам, потом открой.',
-    ask: 'Попробуй вспомнить ответ, потом открой.',
-    retry: 'Второй заход. Теперь получится!',
-    revealed: 'Честно: вспомнил или нет? Ошибка тоже помогает запомнить.'
+    preview: 'Новое понятие.',
+    askPath: 'Было в уроке.',
+    ask: 'Сначала вспомнить.',
+    retry: 'Второй заход.',
+    revealed: 'Ну как, вспомнилось?'
 };
 let trainCatPending = null;
 
@@ -2239,28 +2498,170 @@ function setTrainCat(emotion, text, reaction) {
     setCatWidget('train-cat', 'train-cat-say', emotion, text, reaction);
 }
 
+// ---------------------------------------------------------------------------
+// Карточка из понимания: метка «ошибка / удивило на уроке», своя аналогия на обороте,
+// «переписать своими словами» и «не нужна» при первом знакомстве и первом повторении
+// ---------------------------------------------------------------------------
+const CARD_FLAG_TEXT = { erred: 'Ошибка на уроке', surprised: 'Удивило на уроке' };
+
+function cardFlagHTML(card) {
+    const text = card && CARD_FLAG_TEXT[card.lesson_flag];
+    return text ? `<span class="card-flag"><span class="material-symbols-outlined">bolt</span>${escapeHTML(text)}</span>` : '';
+}
+
+function cardAnalogyHTML(card) {
+    const a = card && card.user_analogy;
+    if (!a || !a.text) return '';
+    return `
+        <div class="card-analogy animate-fade-in">
+            <span class="card-analogy-label">Ваша аналогия</span>
+            <div>${escapeHTML(a.text)}</div>
+            ${a.breaks ? `<div class="card-analogy-breaks">Где ломается: ${escapeHTML(a.breaks)}</div>` : ''}
+        </div>`;
+}
+
+function cardOwnToolsHTML(card) {
+    if (!card || !card.id) return '';
+    return `
+        <div class="card-own-tools" data-no-swipe>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.startCardRewrite(${Number(card.id)})">Переписать своими словами</button>
+            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.rejectCurrentCard(${Number(card.id)})">Не нужна</button>
+        </div>`;
+}
+
+// Первое знакомство и первое повторение: здесь карточку ещё не жалко переписать или убрать
+function cardIsFresh(card) {
+    return !!card && (card.state === 0 || card.state === 1) && !(card.lapses > 0) && card.content_type !== 'open';
+}
+
+// Пометки карточки: «изменилось» и «важно»; идут через очередь с client_id, как ответы
+
+function cardMarksHTML(card) {
+    if (!card || !card.id) return '';
+    const marks = card.marks || [];
+    return `<div class="card-marks" data-no-swipe>${['flash', 'star'].map(k =>
+        markPillHTML(k, { tag: 'button', label: true, on: marks.includes(k), attrs: `data-no-swipe onclick="event.stopPropagation(); window.toggleCardMark(${Number(card.id)}, '${k}')"` })).join('')}</div>`;
+}
+
+window.toggleCardMark = function(cardId, mark) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    const had = (card.marks || []).includes(mark);
+    card.marks = had ? card.marks.filter(m => m !== mark) : [...(card.marks || []), mark];
+    document.querySelectorAll('.card-marks').forEach(el => { el.outerHTML = cardMarksHTML(card); });
+    if (typeof triggerHaptic === 'function') triggerHaptic('light');
+    if (typeof examSetMark === 'function') examSetMark('card', cardId, mark, !had);
+    else queueRequest(`/api/card/${cardId}/mark`, { mark, on: !had });
+};
+
+function renderCardUnderstanding(card) {
+    const el = document.getElementById('card-understanding');
+    if (!el) return;
+    const html = `${cardAnalogyHTML(card)}${cardIsFresh(card) ? cardOwnToolsHTML(card) : ''}${cardMarksHTML(card)}`;
+    el.innerHTML = html;
+    el.classList.toggle('hidden', !html.trim());
+}
+
+window.startCardRewrite = function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    const introBody = document.getElementById('card-intro-body');
+    const introVisible = introBody && !document.getElementById('card-front-intro')?.classList.contains('hidden');
+    const target = introVisible ? introBody : document.getElementById('card-understanding');
+    if (!target) return;
+    target.classList.remove('hidden');
+    target.innerHTML = `
+        <form class="card-rewrite" data-no-swipe onclick="event.stopPropagation()" ontouchstart="event.stopPropagation()">
+            <label class="card-analogy-label" for="card-rewrite-front">Вопрос своими словами</label>
+            <textarea id="card-rewrite-front" rows="2" maxlength="500" data-no-swipe></textarea>
+            <label class="card-analogy-label" for="card-rewrite-back">Ответ своими словами</label>
+            <textarea id="card-rewrite-back" rows="3" maxlength="1000" data-no-swipe></textarea>
+            <div class="card-rewrite-actions">
+                <button type="button" data-no-swipe onclick="event.stopPropagation(); renderCurrentCard()">Отмена</button>
+                <button type="submit" data-no-swipe class="is-primary">Сохранить</button>
+            </div>
+        </form>`;
+    const front = document.getElementById('card-rewrite-front');
+    const back = document.getElementById('card-rewrite-back');
+    if (front) front.value = card.text || '';
+    if (back) back.value = card.translation || '';
+    const form = target.querySelector('form');
+    form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = (front.value || '').trim();
+        const translation = (back.value || '').trim();
+        if (text.length < 2 || !translation) return;
+        const btn = form.querySelector('.is-primary');
+        if (btn) { btn.disabled = true; btn.textContent = '…'; }
+        try {
+            const res = await apiFetch(`/api/cards/${cardId}/rewrite`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text, translation })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            cardsQueue.forEach(c => { if (c.id === cardId) { c.text = data.text; c.translation = data.translation; } });
+            trainCatPending = { emo: 'happy', text: 'Своими словами — крепче.', reaction: 'bounce' };
+            renderCurrentCard();
+        } catch (err) {
+            console.error('Карточка не переписалась:', err);
+            if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+            alert(String(err.message || 'Не получилось сохранить. Проверьте связь.'));
+        }
+    };
+    if (front) front.focus();
+};
+
+// «Не нужна»: карточка откладывается (не удаляется) и уходит из очереди этого подхода
+window.rejectCurrentCard = async function(cardId) {
+    const card = cardsQueue[currentIndex];
+    if (!card || card.id !== cardId) return;
+    try {
+        const res = await apiFetch(`/api/cards/${cardId}/reject`, { method: 'POST' });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+    } catch (err) {
+        console.error('Карточка не отклонилась:', err);
+        alert(String(err.message || 'Не получилось. Проверьте связь.'));
+        return;
+    }
+    triggerHaptic('light');
+    for (let i = cardsQueue.length - 1; i >= currentIndex; i--) {
+        if (cardsQueue[i].id === cardId) cardsQueue.splice(i, 1);
+    }
+    trainCatPending = { emo: 'idle', text: 'Убрали.', reaction: null };
+    recalculateQueueCounters();
+    renderCurrentCard();
+};
+
 function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
     const domain = window.detectCardDomain(card);
-    const maskSecondary = opts.masked === true;
+    const masked = opts.masked === true;
     const secRaw = (card.secondary_text && card.secondary_text !== '---') ? card.secondary_text.trim() : '';
-    const chipsHTML = secRaw ? window.renderPartialBlurChipsHTML(secRaw, domain, { masked: maskSecondary }) : '';
+    // Норма и прочие подсказки — открыты: прячутся только ключевые слова определения
+    const chipsHTML = secRaw ? window.renderPartialBlurChipsHTML(secRaw, domain, { masked: false }) : '';
     const example = (card.example && card.example !== '---') ? card.example.trim() : '';
     const canSpeakEx = example && window.isSpeakable(example, card);
     const scopeId = 'card-intro-body';
+    const def = masked ? window.renderDefinitionHTML(card, { masked: true }) : { html: escapeHTML(window.stripBlurMarkup(card.translation || '')), count: 0 };
+    const exampleHTML = example ? window.renderExampleTokensHTML(example, card, { masked }) : '';
+    const hasTokens = def.count > 0 || exampleHTML.includes('blur-token');
     return `
         <div class="intro-answer animate-fade-in">
             <span class="intro-answer-label">${escapeHTML(domain.labels.main)}</span>
-            <div class="intro-answer-text">${escapeHTML(card.translation || '')}</div>
+            <div class="intro-answer-text">${def.html}</div>
+            ${masked && hasTokens ? `
+                <div class="blur-def-actions" data-no-swipe>
+                    <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('${scopeId}', this);" class="blur-action-btn" title="Открыть или скрыть слова">Открыть все</button>
+                </div>` : ''}
             ${chipsHTML ? `
                 <div id="intro-sec-box" data-blur-sec class="mt-2.5 pt-2 border-t border-neutral-200/70 dark:border-neutral-800">
-                    ${maskSecondary || !chipsHTML.includes('blur-chip-key') ? `
+                    ${!chipsHTML.includes('blur-chip-key') ? `
                     <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-                        <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(domain.labels.sec)}</span>
-                        ${maskSecondary ? `
-                        <div class="flex items-center gap-1" data-no-swipe>
-                            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardScaffold('intro-sec-box', this);" class="blur-action-btn" title="Подсказка: показать каркас">Каркас</button>
-                            <button type="button" data-no-swipe onclick="event.stopPropagation(); window.toggleCardBlurScope('${scopeId}', this);" class="blur-action-btn" title="Открыть или скрыть">Открыть</button>
-                        </div>` : ''}
+                        <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(/^Билет\s+\d+$/i.test(secRaw) ? 'Источник' : domain.labels.sec)}</span>
                     </div>` : ''}
                     <div class="blur-chips-row" data-no-swipe>${chipsHTML}</div>
                 </div>
@@ -2272,7 +2673,7 @@ function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
                     <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(domain.labels.ex)}</span>
                     ${canSpeakEx ? `<button type="button" data-no-swipe onclick="event.stopPropagation(); window.replayCurrentExampleAudio();" class="blur-action-btn" aria-label="Озвучить пример"><span class="material-symbols-outlined" style="font-size:14px;">volume_up</span></button>` : ''}
                 </div>
-                <div class="text-xs text-neutral-700 dark:text-neutral-300 italic leading-relaxed break-words">${window.renderExampleTokensHTML(example, card, { masked: maskSecondary })}</div>
+                <div class="text-xs text-neutral-700 dark:text-neutral-300 italic leading-relaxed break-words">${exampleHTML}</div>
             </div>
         ` : ''}
         ${mnemonicFormatted ? `
@@ -2362,7 +2763,7 @@ function renderIntroductionCard(card) {
 
     let catEmo = 'idle', catText = '';
     if (phase === 0) {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: false });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: false }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card) + cardMarksHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <button onclick="event.stopPropagation(); advanceIntroduction()" class="intro-btn intro-btn-primary">
                 <span class="material-symbols-outlined">quiz</span><span>Проверить себя</span>
@@ -2370,7 +2771,7 @@ function renderIntroductionCard(card) {
         catEmo = 'talk'; catText = TRAIN_CAT_LINES.preview;
     } else if (!revealed) {
         // Место ответа — подсказка, а не вторая кнопка: «Показать ответ» внизу одна. Нажатие сюда тоже открывает ответ
-        if (bodyEl) bodyEl.innerHTML = `
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + `
             <div onclick="event.stopPropagation(); window.toggleIntroRecall()" class="intro-reveal animate-fade-in" aria-hidden="true">
                 <span class="material-symbols-outlined">visibility_off</span>
                 <span class="intro-reveal-hint">Ответ скрыт</span>
@@ -2382,7 +2783,7 @@ function renderIntroductionCard(card) {
         catEmo = 'think';
         catText = card._retry ? TRAIN_CAT_LINES.retry : (card.node_id ? TRAIN_CAT_LINES.askPath : TRAIN_CAT_LINES.ask);
     } else {
-        if (bodyEl) bodyEl.innerHTML = introAnswerHTML(card, mnemonicFormatted, { masked: true });
+        if (bodyEl) bodyEl.innerHTML = cardFlagHTML(card) + introAnswerHTML(card, mnemonicFormatted, { masked: true }) + cardAnalogyHTML(card) + cardOwnToolsHTML(card) + cardMarksHTML(card);
         if (footerEl) footerEl.innerHTML = `
             <div class="intro-grade">
                 <button onclick="event.stopPropagation(); window.failIntroduction()" class="intro-btn intro-btn-again">
@@ -2596,7 +2997,7 @@ function renderReviewCard(card) {
     let chapterName = (card.chapter || card.phrase_text || '').trim();
 
     const qLower = (card.text || '').toLowerCase();
-    const ansLower = (card.translation || '').toLowerCase();
+    const ansLower = window.stripBlurMarkup(card.translation || '').toLowerCase();
     const isDefQuery = /\b(какое понятие|какой термин|назовите понятие|назовите термин|что обозначает|what concept|what term|which term)\b/i.test(qLower);
 
     // Проверка названия главы на спойлер ответа на лицевой стороне
@@ -2722,7 +3123,7 @@ function renderReviewCard(card) {
         const secLabel = document.getElementById('card-sec-label');
         const exampleLabel = document.getElementById('card-example-label');
         if (mainLabel) mainLabel.textContent = cardDomain.labels.main;
-        if (secLabel) secLabel.textContent = cardDomain.labels.sec;
+        if (secLabel) secLabel.textContent = /^Билет\s+\d+$/i.test(String(card.secondary_text || '').trim()) ? 'Источник' : cardDomain.labels.sec;
         if (exampleLabel) exampleLabel.textContent = cardDomain.labels.ex;
 
         const secContainer = document.getElementById('card-secondary-container');
@@ -2733,11 +3134,11 @@ function renderReviewCard(card) {
             secContainer.classList.remove('blur-container-scaffold');
             if (scaffoldBtn) scaffoldBtn.classList.remove('is-active');
             if (revealBtn) {
-                revealBtn.textContent = 'Открыть';
+                revealBtn.textContent = 'Открыть все';
                 revealBtn.classList.remove('is-active');
             }
             if (hasSec) {
-                cardSecondaryText.innerHTML = window.renderPartialBlurChipsHTML(card.secondary_text, cardDomain, { masked: true });
+                cardSecondaryText.innerHTML = window.renderPartialBlurChipsHTML(card.secondary_text, cardDomain, { masked: false });
                 secContainer.classList.remove('hidden');
             } else {
                 cardSecondaryText.innerHTML = '';
@@ -2745,15 +3146,18 @@ function renderReviewCard(card) {
             }
         }
 
-        if (cardMainText) cardMainText.textContent = card.translation;
+        const defView = window.renderDefinitionHTML(card, { masked: true });
+        if (cardMainText) cardMainText.innerHTML = defView.html;
 
         const exampleContainer = document.getElementById('card-example-container');
         const exampleText = document.getElementById('card-example-text');
         const exampleSpeakBtn = document.getElementById('card-example-speak-btn');
         const hasEx = Boolean(card.example && card.example.trim() && card.example !== '---');
+        let hasBlurExample = false;
         if (exampleContainer && exampleText) {
             if (hasEx) {
                 exampleText.innerHTML = window.renderExampleTokensHTML(card.example, card, { masked: true });
+                hasBlurExample = exampleText.innerHTML.includes('blur-token');
                 exampleContainer.classList.remove('hidden');
                 if (exampleSpeakBtn) {
                     const canSpeakEx = window.isSpeakable(card.example, card);
@@ -2768,6 +3172,14 @@ function renderReviewCard(card) {
                 if (exampleSpeakBtn) exampleSpeakBtn.classList.add('hidden');
             }
         }
+
+        if (revealBtn) {
+            const showAll = defView.count > 0 || hasBlurExample;
+            revealBtn.classList.toggle('hidden', !showAll);
+            revealBtn.parentElement?.classList.toggle('hidden', !showAll);
+        }
+
+        renderCardUnderstanding(card);
 
         if (cardMnemonicContainer && cardMnemonic) {
             if (card.mnemonic) {
@@ -2930,9 +3342,7 @@ if (document.getElementById('action-buttons')) {
 
 async function updateGlobalBadges() {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${currentSubject}`);
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(currentSubject)}`, { ttl: 10000 });
         if (!data || typeof data !== 'object') return;
         window.surveyCompletedToday = data.survey_completed || false;
         window.isExperimentParticipant = !!data.is_experiment_participant;
@@ -3147,7 +3557,7 @@ function cardSearchFields(c) {
     const m = c.mnemonic && typeof c.mnemonic === 'object' ? `${c.mnemonic.keyword || ''} ${c.mnemonic.verbal_cue || ''}` : (c.mnemonic || '');
     return {
         text: normalizeSearchText(formatClozePlain(c.text)),
-        translation: normalizeSearchText(c.translation),
+        translation: normalizeSearchText(window.stripBlurMarkup(c.translation)),
         secondary: normalizeSearchText(c.secondary_text),
         example: normalizeSearchText(c.example),
         mnemonic: normalizeSearchText(m)
@@ -3249,7 +3659,7 @@ function renderFilteredArchiveDOM() {
     }
     
     if (filtered.length === 0) { 
-        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавь материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
+        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавьте материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
         return; 
     }
     
@@ -3268,7 +3678,7 @@ function renderFilteredArchiveDOM() {
                 <input type="checkbox" class="card-checkbox hidden rounded-md border-neutral-300 dark:border-neutral-700 text-primary focus:ring-0" data-card-id="${c.id}" onchange="onCardCheckboxChange(event)">
                 <div class="archive-row-body">
                     <div class="archive-row-q">${highlightMatches(formatClozePlain(c.text), terms)}</div>
-                    <div class="archive-row-a">${highlightMatches(c.translation, terms)}</div>
+                    <div class="archive-row-a">${highlightMatches(window.stripBlurMarkup(c.translation), terms)}</div>
                     ${hitInExample ? `<div class="archive-hit-line">в примере: ${highlightMatches(c.example, terms)}</div>` : ''}
                 </div>
                 <span class="archive-row-state">${labels[c.state] || 'новая'}</span>
@@ -3302,7 +3712,7 @@ async function requestMoveCard(cardId) {
     const targetSubject = prompt(promptMessage);
     
     if (!targetSubject) return; 
-    const cleanTarget = targetSubject.trim().toLowerCase();
+    const cleanTarget = window.normalizeSubjectName(targetSubject);
 
     if (!options.includes(cleanTarget)) {
         alert("Указан неверный или несуществующий код предмета.");
@@ -3437,7 +3847,7 @@ async function renderRemainingToLearn(data) {
         : (!total ? 'Пока пусто' : (inProgress ? 'Новых нет' : 'Всё изучено')));
     set('stats-left-days', left
         ? `≈ ${days} дн. при лимите ${limit}/день`
-        : (!total ? 'загрузи учебник или конспект — появятся карточки'
+        : (!total ? 'загрузите учебник или конспект — появятся карточки'
             : (inProgress ? `${inProgress} в изучении — закрепятся в повторениях` : 'новых карточек не осталось')));
     const row = document.getElementById('stats-left-topics-row');
     const subject = currentSubject !== 'all' ? currentSubject : (typeof getActiveDeckSubject === 'function' ? getActiveDeckSubject() : '');
@@ -3531,8 +3941,68 @@ async function refreshPlanUsage() {
     } catch (_) { /* строка не критична */ }
 }
 
+// --- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, без очереди до часов скидки. Ключ сервер возвращает только маской ---
+async function loadAiKeyStatus() {
+    const box = document.getElementById('ai-key-card');
+    if (!box) return;
+    try {
+        const res = await apiFetch('/api/config/ai-key');
+        if (!res.ok) return;
+        renderAiKeyStatus(await res.json());
+    } catch (_) { /* блок не критичен */ }
+}
+
+function renderAiKeyStatus(st) {
+    const box = document.getElementById('ai-key-card');
+    if (!box) return;
+    box.classList.toggle('hidden', !st.enabled);
+    const status = document.getElementById('ai-key-status');
+    const del = document.getElementById('btn-ai-key-delete');
+    if (status) {
+        status.textContent = st.has_key
+            ? `Ключ сохранён: ${st.masked}${st.model ? ' · ' + st.model : ''}. Материалы режутся сразу и за ваш счёт.`
+            : (st.needs_reentry ? 'Ключ нужно ввести заново.' : 'Ключ не задан: материалы режутся за счёт сервиса в часы скидки.');
+    }
+    if (del) del.classList.toggle('hidden', !st.has_key);
+}
+
+window.saveAiKey = async function() {
+    const keyEl = document.getElementById('ai-key-input');
+    const urlEl = document.getElementById('ai-key-base-url');
+    const modelEl = document.getElementById('ai-key-model');
+    const btn = document.getElementById('btn-ai-key-save');
+    const apiKey = keyEl ? keyEl.value.trim() : '';
+    if (!apiKey) { alert('Вставьте ключ API.'); return; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Проверяю ключ…'; }
+    try {
+        const res = await apiFetch('/api/config/ai-key', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ api_key: apiKey, base_url: urlEl ? urlEl.value.trim() : '', model: modelEl ? modelEl.value.trim() : '' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert('Ключ не сохранён: ' + apiErrorText(data, 'ошибка проверки')); return; }
+        if (keyEl) keyEl.value = '';
+        renderAiKeyStatus(data);
+        if (typeof loadConfigTab === 'function') loadConfigTab();
+    } catch (_) {
+        alert('Сбой сети при проверке ключа.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Проверить и сохранить'; }
+    }
+};
+
+window.deleteAiKey = async function() {
+    if (!confirm('Удалить свой ключ ИИ? Материалы снова будут нарезаться за счёт сервиса в часы скидки.')) return;
+    try {
+        const res = await apiFetch('/api/config/ai-key', { method: 'DELETE' });
+        if (res.ok) renderAiKeyStatus(await res.json());
+        if (typeof loadConfigTab === 'function') loadConfigTab();
+    } catch (_) { alert('Сбой сети.'); }
+};
+
 async function loadConfigTab() {
     refreshPlanUsage();
+    loadAiKeyStatus();
     restoreImportNightMode();
     try {
         const subjLabel = document.getElementById('config-subject-label');
@@ -3650,10 +4120,18 @@ window.onImportSubjectChange = function(event) {
 };
 
 window.onStagingSubjectChange = function(event) {
-    stagingSubject = event.target.value.trim().toLowerCase();
+    stagingSubject = window.normalizeSubjectName(event.target.value);
     const titleEl = document.getElementById('staging-topic-title');
     if (titleEl) titleEl.textContent = `${subjectLabel(stagingSubject)} · ${stagingTheme}`;
 };
+
+// Предмет не выбран и не назван — называем его по файлу или первой строке текста (на один ввод меньше до первой карточки).
+// Так же поступает сервер (imports.default_subject), если предмет не пришёл
+function subjectFromMaterial(name) {
+    const base = String(name || '').trim().replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[_\-.=]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return (base.slice(0, 40).trim() || 'новый предмет').toLowerCase();
+}
+window.subjectFromMaterial = subjectFromMaterial;
 
 function getSelectedImportSubject() {
     const subSel = document.getElementById('import-target-subject');
@@ -3663,7 +4141,7 @@ function getSelectedImportSubject() {
         const newSubInp = document.getElementById('import-new-subject-input');
         targetSubject = newSubInp ? newSubInp.value.trim() : '';
     }
-    return (targetSubject || '').trim().toLowerCase();
+    return window.normalizeSubjectName(targetSubject);
 }
 
 async function loadDynamicSubjects() {
@@ -4132,10 +4610,11 @@ window.checkDeepLinkOrHash = async function() {
     let jobId = null;
     const hash = window.location.hash || '';
 
-    // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу открываем граф предмета
+    // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
+    // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);
-    if (pathMatch && window.openKnowledgeGraphModal) {
-        window.openKnowledgeGraphModal(decodeURIComponent(pathMatch[1]));
+    if (pathMatch) {
+        await window.openReadySubject(decodeURIComponent(pathMatch[1]));
         return;
     }
 
@@ -4290,11 +4769,8 @@ async function importTextKnowledge(isDeferred = false) {
     const text = textarea ? textarea.value.trim() : "";
     if (!text) { alert("Поле ввода пусто. Вставьте текст лекции или конспекта!"); return; }
     
-    const targetSubject = getSelectedImportSubject();
-    if (!targetSubject) {
-        alert("Выберите предмет из списка или укажите новый перед созданием карточек!");
-        return;
-    }
+    const firstLine = (text.split('\n').find(l => l.trim() && !/^(===|---)/.test(l.trim())) || '').trim();
+    const targetSubject = getSelectedImportSubject() || subjectFromMaterial(firstLine);
 
     const pref = localStorage.getItem('assoc_preference') || 'acoustic';
     const customInstruction = document.getElementById('import-custom-instruction')?.value.trim() || '';
@@ -4401,6 +4877,22 @@ window.importPreset = async function(presetName) {
     }
 };
 
+// Нарезка готова (опрос очереди или ссылка из push): выбираем предмет и открываем «Учёбу» — стартовый экран
+// сразу предлагает первый шаг пути одной кнопкой, без поиска предмета в списке
+window.openReadySubject = async function(subject) {
+    if (!subject) return;
+    currentSubject = subject;
+    try { localStorage.setItem('selected_subject', subject); } catch (_) {}
+    if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+    const sel = document.getElementById('subject-selector');
+    if (sel && [...sel.options].some(o => o.value === subject)) sel.value = subject;
+    cardsQueue = []; currentIndex = 0;
+    if (typeof switchTab === 'function') switchTab('train');
+    if (typeof fetchActiveSession === 'function') fetchActiveSession();
+    if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
+    if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
+};
+
 window.handleQueuedJob = function(data, statusEl) {
     if (statusEl) statusEl.classList.add('hidden');
     checkNightQueueStatus();
@@ -4449,7 +4941,18 @@ window.handleQueuedJob = function(data, statusEl) {
                 return;
             }
 
-            if (thisJob.status === 'processing') {
+            if (thisJob.status === 'completed') {
+                clearInterval(pollInterval);
+                if (activeBar) activeBar.classList.add('hidden');
+                checkNightQueueStatus();
+                const readySubject = thisJob.subject || data.subject;
+                // Ждал на экране загрузки — сразу к первому шагу; ушёл учить другое — не выдёргиваем, только сообщаем
+                if (currentTab === 'config') await window.openReadySubject(readySubject);
+                else {
+                    if (typeof loadDynamicSubjects === 'function') loadDynamicSubjects();
+                    if (typeof showToast === 'function') showToast(`Готово: «${subjectLabel(readySubject)}» можно учить`);
+                }
+            } else if (thisJob.status === 'processing') {
                 if (activeStatus) {
                     activeStatus.textContent = data.is_offpeak 
                         ? `ИИ нарезает карточки (-50%): обработка блоков...`
@@ -4488,12 +4991,7 @@ window.handleFileUpload = async function(event) {
     const files = event.target.files;
     if (!files || files.length === 0) return;
 
-    const targetSubject = getSelectedImportSubject();
-    if (!targetSubject) {
-        alert("Выберите целевой предмет из списка или укажите новый перед загрузкой файла!");
-        event.target.value = '';
-        return;
-    }
+    const targetSubject = getSelectedImportSubject() || subjectFromMaterial(files[0].name);
 
     const statusEl = document.getElementById('file-import-status');
     if (statusEl) {
@@ -4558,6 +5056,9 @@ window.handleFileUpload = async function(event) {
         }
 
         const data = await response.json();
+        if (response.ok && Array.isArray(data.warnings) && data.warnings.length) {
+            data.warnings.forEach(w => window.showToast(w, 'error'));   // часть файлов не прочитана: остальные загружены
+        }
         if (response.ok && data.status === 'queued') {
             keepActiveBar = window.handleQueuedJob ? window.handleQueuedJob(data, statusEl) : false;
         } else if (response.ok && data.status === 'staging') {
@@ -4769,7 +5270,7 @@ window.handleImageOcr = async function(event) {
         }
 
         if (statusEl) {
-            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверь текст и нажми «Создать карточки»`;
+            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверьте текст и нажмите «Создать карточки»`;
             statusEl.className = "text-[10px] font-mono text-center text-primary font-bold py-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-xl px-2 border border-neutral-300 dark:border-neutral-700 block flex items-center justify-center gap-1";
         }
 
@@ -4845,7 +5346,7 @@ window.openCardView = function(cardId) {
             qEl.style.letterSpacing = '';
         }
     }
-    set('card-view-answer', highlightMatches(c.translation, terms));
+    set('card-view-answer', highlightMatches(window.stripBlurMarkup(c.translation), terms));
 
     const secClean = (c.secondary_text && c.secondary_text !== '---') ? c.secondary_text.trim() : '';
     if (secClean) {
@@ -6247,7 +6748,7 @@ window.shareSubjectDeck = async function(subjectSlug) {
         const shareUrl = data.share_url;
         const deckTitle = data.title || subjectLabel(subjectSlug);
         const totalCards = data.total_cards || 0;
-        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Открой ссылку для добавления в бота:`;
+        const shareMsg = `Колода Data Grinder: «${deckTitle}» (${totalCards} карточек). Откройте ссылку для добавления в бота:`;
         const tgShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareMsg)}`;
         
         if (window.Telegram?.WebApp?.openTelegramLink) {
@@ -6343,7 +6844,7 @@ window.exportSubjectAnki = async function(mode) {
         setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
         console.error('Сбой экспорта в Anki:', e);
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
     }
 };
 
@@ -6412,7 +6913,7 @@ window.closeSubjectRenameModal = function() {
 
 window.submitSubjectRename = async function() {
     const oldSub = (document.getElementById('rename-old-subject')?.value || '').trim().toLowerCase();
-    const newSub = (document.getElementById('rename-new-input')?.value || '').trim().toLowerCase();
+    const newSub = window.normalizeSubjectName(document.getElementById('rename-new-input')?.value);
     
     if (!oldSub || !newSub) {
         alert("Название предмета не может быть пустым.");
@@ -7782,7 +8283,7 @@ window.highlightSessionInGraph = function(cards) {
             node = cleanData.nodes.find(n => String(n.id) === String(card.organ_slug));
         }
         if (!node && card.translation) {
-            const tLower = card.translation.toLowerCase().trim();
+            const tLower = window.stripBlurMarkup(card.translation).toLowerCase().trim();
             node = cleanData.nodes.find(n => n.name && n.name.toLowerCase().trim() === tLower);
             if (!node) {
                 node = cleanData.nodes.find(n => n.name && (tLower.includes(n.name.toLowerCase()) || n.name.toLowerCase().includes(tLower)));
@@ -9482,7 +9983,7 @@ let kgViewMode = (() => {
 let kgFocusId = null;     // тема в центре «Фокуса»
 let kgSunZoom = null;     // приближённая тема в «Кругах»
 
-const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'ты здесь', open: 'открыто', lock: 'закрыто' };
+const KG_ST_NAMES = { done: 'освоено', part: 'урок пройден', cur: 'вы здесь', open: 'открыто', lock: 'закрыто' };
 
 window.setKgViewMode = function(mode) {
     kgViewMode = KG_VIEWS.includes(mode) ? mode : 'path';
@@ -9604,13 +10105,13 @@ function kgRenderPath(M, el) {
             step++;
             const inner = icon[s] ? `<span class="material-symbols-outlined" aria-hidden="true">${icon[s]}</span>` : (n.tier === 3 ? '?' : step);
             const catHtml = s === 'cur' && cat
-                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">ты здесь</span>`
+                ? `<pre class="kgp-cat" aria-hidden="true" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">${escapeHTML(cat)}</pre><span class="kgp-here" style="left:calc(${x}% ${x > 50 ? '- 128px' : '+ 44px'})">вы здесь</span>`
                 : '';
             return `<div class="kgp-stop"><button type="button" class="kgp-node kgp-${s}${n.tier === 1 ? ' kgp-topic' : ''}" style="left:${x}%" data-kgnode="${escapeHTML(String(n.id))}"
                 aria-label="${escapeHTML(n.name)}: ${KG_ST_NAMES[s]}">${inner}</button>
                 <div class="kgp-cap" style="left:${x}%">${escapeHTML(n.name)}</div>${catHtml}</div>`;
         }).join('');
-        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · ты здесь' : ''}</small>
+        return `<div class="kgp-sect${here ? ' kgp-sect-here' : ''}"><b>${escapeHTML(sec.title)}</b><small>${done} из ${sec.nodes.length}${here ? ' · вы здесь' : ''}</small>
             <div class="kgp-bar"><i style="width:${Math.round(100 * done / sec.nodes.length)}%"></i></div></div><div class="kgp-trail">${stops}</div>`;
     }).join('');
     el.appendChild(sc);
@@ -9647,7 +10148,7 @@ function kgRenderFocus(M, el) {
     html += `<button type="button" class="kgf-node kgf-center kgf-${M.st(c)}" style="left:${cx}px;top:${cy}px" data-kgopen="1">${escapeHTML(c.name)}<small>${tierName(c)} · ${KG_ST_NAMES[M.st(c)]}</small></button>`;
     html += pos.map(p => `<button type="button" class="kgf-node kgf-${M.st(p.n)}" style="left:${p.px}px;top:${p.py}px" data-kgfocus="${escapeHTML(String(p.n.id))}">${escapeHTML(p.n.name)}<small>${escapeHTML(p.rel)}</small></button>`).join('');
     html += `<div class="kgf-foot">${nb.length ? 'Тап по соседу — перейти к нему. Тап по центру — урок и карточки.' : 'У этой темы нет связей в карте.'}
-        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «ты здесь»</button>' : ''}</div>`;
+        ${M.cur && M.cur !== c ? '<button type="button" class="kgf-home" data-kghome="1">К «вы здесь»</button>' : ''}</div>`;
     el.innerHTML = html;
     el.querySelectorAll('[data-kgfocus]').forEach(b => b.addEventListener('click', () => {
         kgFocusId = b.dataset.kgfocus;
@@ -9744,10 +10245,10 @@ let currentPracticeSubject = '';
 let practiceStreak = 0;
 
 const PRACTICE_CAT_INTRO = {
-    recall: 'Варианты похожи — выбирай внимательно.',
+    recall: 'Варианты похожи — выбирайте внимательно.',
     situational: 'Разберём ситуацию: какое правило здесь работает?',
     relation: 'Как связаны эти темы?',
-    check: 'Вопрос из урока — помнишь, о чём мы говорили?'
+    check: 'Вопрос из урока — помните, о чём мы говорили?'
 };
 // Меньше заданий — это не тест, а угадайка
 const PRACTICE_MIN_ITEMS = 4;
@@ -9818,7 +10319,7 @@ window.startPracticeSession = async function(customSub) {
 
         // Тест собирается только из выученного: пройденные уроки и их выученные карточки
         if (!practiceItems || practiceItems.length < PRACTICE_MIN_ITEMS) {
-            alert("Тест собирается только из того, что ты уже выучил. Пройди ещё тему и выучи её карточки — тогда будет из чего собрать практику.");
+            alert("Тест собирается только из того, что вы уже выучили. Пройдите ещё тему и выучите её карточки — тогда будет из чего собрать практику.");
             closePracticeModal();
             return;
         }
@@ -9856,14 +10357,14 @@ function renderPracticeQuestion() {
     if (typeBadge) {
         const typeConfigs = {
             'situational': { icon: 'psychology', label: 'СИТУАЦИОННЫЙ КЕЙС' },
-            'recall': { icon: 'quiz', label: 'ВСПОМНИ ОТВЕТ' },
+            'recall': { icon: 'quiz', label: 'ВСПОМНИТЕ ОТВЕТ' },
             'relation': { icon: 'hub', label: 'СВЯЗЬ ТЕМ' },
             'check': { icon: 'school', label: 'ВОПРОС ИЗ УРОКА' },
             'contrast_pair': { icon: 'compare_arrows', label: 'КОНТРАСТНАЯ ПАРА' },
             'slot_filling': { icon: 'edit_note', label: 'ЗАПОЛНЕНИЕ ПРОПУСКА' },
             'conceptual': { icon: 'quiz', label: 'ТЕСТОВЫЙ ВОПРОС' },
             'taxonomy': { icon: 'account_tree', label: 'КЛАССИФИКАЦИЯ' },
-            'open_recall': { icon: 'edit_note', label: 'ВПИШИ ОТВЕТ' }
+            'open_recall': { icon: 'edit_note', label: 'ВПИШИТЕ ОТВЕТ' }
         };
         const cfg = typeConfigs[item.type] || { icon: 'quiz', label: 'ПРАКТИЧЕСКИЙ ТЕСТ' };
         typeBadge.innerHTML = `<span class="material-symbols-outlined text-[13px]">${cfg.icon}</span><span>${cfg.label}</span>`;
@@ -9875,7 +10376,7 @@ function renderPracticeQuestion() {
 
     // Кот объявляет задание; на первом — напоминает, что ошибаться здесь нормально
     const isOpenItem = !item.options || item.options.length === 0;
-    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напиши ответ своими словами, вариантов не будет.' : 'Выбери верный вариант.');
+    const catLine = PRACTICE_CAT_INTRO[item.type] || (isOpenItem ? 'Напишите ответ своими словами, вариантов не будет.' : 'Выберите верный вариант.');
     practiceCat('think', practiceCurrentIndex === 0 && !isRetrySession
         ? `Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально. ${catLine}`
         : (isRetrySession ? `Работа над ошибками. ${catLine}` : catLine));
@@ -10098,15 +10599,15 @@ function showPracticeFinish() {
     let finishEmo = 'happy';
     if (msgEl) {
         if (isRetrySession) {
-            msgEl.textContent = "Ошибки разобраны — теперь эти различия твои.";
+            msgEl.textContent = "Ошибки разобраны — теперь эти различия за вами.";
         } else if (percent >= 80) {
-            msgEl.textContent = "Отлично различаешь похожее. Мур!";
+            msgEl.textContent = "Отлично различаете похожее. Мур!";
             finishEmo = 'proud';
         } else if (percent >= 50) {
             msgEl.textContent = "Неплохо! Ошибки — это как раз то, что стоит разобрать ещё раз.";
             finishEmo = 'think';
         } else {
-            msgEl.textContent = "Пока путается — это нормально. Разбери ошибки, и в следующий раз будет легче.";
+            msgEl.textContent = "Пока путается — это нормально. Разберите ошибки, и в следующий раз будет легче.";
             finishEmo = 'confused';
         }
     }
@@ -10388,7 +10889,9 @@ function sayLesson(text, emotionAfter, reaction) {
     if (!prefersReducedMotion()) {
         restartCssAnimation(document.getElementById('lesson-bubble') || textEl, 'bubble-swap');
     }
-    if (prefersReducedMotion() || !lessonState) {
+    // Печать по буквам отнимает контроль (не пробежать глазами, не видно длину): по умолчанию текст сразу целиком.
+    // Печать — только по выбору в настройках или в варианте эксперимента «typing»
+    if (!lessonTypingEnabled() || !lessonState) {
         textEl.textContent = text;
         textEl.classList.remove('is-typing');
         setLessonCat(emotionAfter, reaction);
@@ -10419,7 +10922,10 @@ function sayLesson(text, emotionAfter, reaction) {
 }
 
 window.skipLessonTyping = function() {
-    if (lessonState && lessonState.typingDone) lessonState.typingDone();
+    if (lessonState && lessonState.typingDone) {
+        lessonLogEvent('typing_skip', { screen: lessonState.idx });
+        lessonState.typingDone();
+    }
 };
 
 function renderLessonProgress() {
@@ -10463,6 +10969,7 @@ function clearLessonExtras() {
     if (factsEl) factsEl.classList.add('hidden');
     const fb = document.getElementById('lesson-feedback');
     if (fb) fb.classList.add('hidden');
+    clearLessonAnswerArea();
 }
 
 function renderLessonVisualSlot(s, nodesByKey) {
@@ -10587,7 +11094,14 @@ function renderLessonScreen() {
     const s = lessonState.screens[lessonState.idx];
     clearLessonExtras();
     renderLessonProgress();
-    sayLesson(s.say, s.emo || 'idle');
+    lessonScreenEnter();
+    // Экран-вопрос: сначала действие, объяснение — только после попытки (renderLessonAsk в конце модуля)
+    if (s.ask) {
+        renderLessonAsk(s);
+    } else {
+        sayLesson(s.say, s.emo || 'idle');
+        setLessonReaction(null);
+    }
 
     // Понятия, о которых говорит кот, — чипы с названиями узлов графа
     const focusEl = document.getElementById('lesson-focus');
@@ -10606,40 +11120,21 @@ function renderLessonScreen() {
     const isLast = lessonState.idx === lessonState.screens.length - 1;
     const nextLabel = isLast ? (lessonState.checks.length ? 'Проверим себя' : 'Завершить урок') : 'Далее';
     setLessonButtons(nextLabel, true, lessonState.idx > 0 ? 'Назад' : null);
+    if (s.ask) syncLessonAskButtons(s);
 }
 
 // Вопрос ДО урока (эффект предтеста, Richland, Kornell & Kao, 2009): попытка угадать,
-// даже неудачная, настраивает внимание на главное. Верный ответ не раскрываем — его даст урок.
+// даже неудачная, настраивает внимание на главное. Сам поток — в 09a_pretest.js
+// (догадка → варианты и уверенность → реакция на ошибку).
 function renderLessonPretest() {
-    const c = lessonState.checks[0];
-    clearLessonExtras();
-    renderLessonProgress();
-    lessonState.answered = false;
-    sayLesson(`Прежде чем начнём — угадай. Ошибиться не страшно, так лучше запомнится. ${c.q}`, 'think');
-
-    const optionsEl = document.getElementById('lesson-options');
-    c.options.forEach((opt, i) => {
-        const btn = document.createElement('button');
-        btn.className = 'lesson-option w-full text-left rounded-xl text-sm transition-all cursor-pointer';
-        btn.style.animationDelay = prefersReducedMotion() ? '' : `${i * 45}ms`;
-        btn.textContent = opt;
-        btn.onclick = () => answerLessonPretest(i);
-        optionsEl.appendChild(btn);
-    });
-    setLessonButtons('Выбери вариант', false, null);
-}
-
-function answerLessonPretest(choice) {
-    if (!lessonState || lessonState.answered) return;
-    lessonState.answered = true;
-    lessonState.pretestChoice = choice;
-    document.querySelectorAll('#lesson-options .lesson-option').forEach((btn, i) => {
-        btn.disabled = true;
-        btn.classList.remove('cursor-pointer');
-        btn.classList.add(i === choice ? 'lesson-option-picked' : 'lesson-option-dim');
-    });
-    sayLesson('Запомнил твой вариант. Сейчас разберёмся, а в конце спрошу ещё раз.', 'happy', 'bounce');
-    setLessonButtons('Начать урок', true, null);
+    const item = lessonState.pretest || null;
+    if (!item) {
+        lessonState.phase = 'screens';
+        lessonState.idx = 0;
+        renderLessonScreen();
+        return;
+    }
+    startLessonPretest(item);
 }
 
 function renderLessonCheck() {
@@ -10658,7 +11153,7 @@ function renderLessonCheck() {
         btn.onclick = () => answerLessonCheck(i);
         optionsEl.appendChild(btn);
     });
-    setLessonButtons('Ответь на вопрос', false, null);
+    setLessonButtons('Ответьте на вопрос', false, null);
 }
 
 function answerLessonCheck(choice) {
@@ -10676,11 +11171,20 @@ function answerLessonCheck(choice) {
         else btn.classList.add('lesson-option-dim');
     });
 
-    // Реакция кота на ответ — главный момент эмоций
-    let verdict = correct ? 'Верно!' : 'Не совсем.';
+    // Объяснение — ответ на выбор человека, кот только реагирует (1–6 слов)
+    const right = c.options[c.answer];
+    let verdict = correct ? `Да, «${right}».` : `Вы выбрали «${c.options[choice]}» — а верно «${right}».`;
     const pre = lessonState.idx === 0 ? lessonState.pretestChoice : null;
-    if (correct && pre !== null && pre !== c.answer) verdict = 'Верно! До урока ты выбрал другое — вот это прогресс.';
-    sayLesson(c.why ? `${verdict} ${c.why}` : verdict, correct ? 'happy' : 'confused', correct ? 'bounce' : 'shake');
+    if (correct && pre !== null && pre !== undefined && pre !== c.answer) verdict = `Да, «${right}». До урока вы выбрали другое.`;
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        explain.innerHTML = `<p class="lesson-explain-lead">${escapeHTML(verdict)}</p>${c.why ? '<p class="lesson-explain-text"></p>' : ''}`;
+        const t = explain.querySelector('.lesson-explain-text');
+        if (t) t.textContent = c.why;
+        explain.classList.remove('hidden');
+    }
+    setLessonReaction(correct ? 'glad' : 'surprised', lessonState.idx + choice);
+    lessonLogEvent('answer', { payload: { kind: 'check', correct } });
 
     const isLast = lessonState.idx === lessonState.checks.length - 1;
     setLessonButtons(isLast ? 'Завершить урок' : 'Следующий вопрос', true, null);
@@ -10694,7 +11198,7 @@ async function finishLesson() {
 
     // Нужен хотя бы один верный ответ, иначе предлагаем пройти урок ещё раз
     if (hasChecks && lessonState.score === 0) {
-        sayLesson('Хм, пока не сложилось. Давай ещё раз пробежимся по уроку — это быстро.', 'confused', 'shake');
+        sayLesson('Ни одного верного ответа. Пройти урок ещё раз — пара минут.', 'confused', 'shake');
         setLessonButtons('Пройти ещё раз', true, 'Позже');
         lessonState.onNext = () => restartLesson();
         lessonState.onSecondary = () => closeLesson();
@@ -10703,15 +11207,22 @@ async function finishLesson() {
 
     setLessonButtons('Сохраняю…', false, null);
     try {
-        const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/complete`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ checkpoint_score: lessonState.score })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // Прохождение идёт через очередь: при обрыве связи оно сохранится на телефоне и дойдёт само, повтор не задвоится
+        const outcome = await queueRequest(`/api/path/node/${lessonState.nodeId}/complete`,
+            { checkpoint_score: lessonState.score, flags: lessonUnderstandingFlags() });
+        if (outcome === 'rejected') throw new Error('rejected');
+        lessonState.completed = true;
+        lessonFlushEvents();
+        if (outcome === 'queued') {
+            sayLesson('Нет сети. Прогресс сохранён на телефоне и отправится, когда связь вернётся.', 'talk');
+            setLessonButtons('Закрыть', true, null);
+            lessonState.onNext = () => closeLesson();
+            lessonState.onSecondary = null;
+            return;
+        }
     } catch (e) {
         console.error('Не удалось сохранить прохождение урока:', e);
-        sayLesson('Не получилось сохранить прогресс. Проверь связь и попробуй ещё раз.', 'confused', 'shake');
+        sayLesson('Прогресс не сохранился. Проверьте связь.', 'confused', 'shake');
         setLessonButtons('Повторить', true, 'Закрыть');
         lessonState.onNext = () => finishLesson();
         lessonState.onSecondary = () => closeLesson();
@@ -10722,7 +11233,7 @@ async function finishLesson() {
     // Конспект темы: факты книги, которых нет в карточках. Читаются один раз сразу после урока, дальше доступны из графа
     if (!lessonState.intro && (lessonState.facts || []).length && !lessonState.factsShown) {
         lessonState.factsShown = true;
-        showLessonFacts(lessonState.facts, `Урок пройден!${scoreLine} Ещё конспект темы: пробеги глазами. Карточки этого не спрашивают, а на экзамене может встретиться.`,
+        showLessonFacts(lessonState.facts, `Урок пройден.${scoreLine} Конспект темы: карточки этого не спрашивают, на экзамене может быть.`,
             'Дальше', () => { lessonState.onNext = null; clearLessonExtras(); lessonTail(scoreLine); });
         return;
     }
@@ -10763,7 +11274,7 @@ window.openFactSheet = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки конспекта:', e);
-        alert('Не удалось загрузить конспект. Проверь связь.');
+        alert('Не удалось загрузить конспект. Проверьте связь.');
         return;
     }
     if (!(data.facts || []).length) {
@@ -10787,7 +11298,7 @@ function lessonTail(scoreLine) {
     // Вводный урок: карточек у него нет, дальше — первая тема пути
     if (lessonState.intro) {
         const inRun = window.pathRun && window.pathRun.active;
-        sayLesson('Теперь ты знаешь карту. Дальше будем идти по ней шаг за шагом. Начнём с первой темы?', 'happy', 'bounce');
+        sayLesson('Карта курса есть. Дальше — первая тема.', 'happy', 'bounce');
         setLessonButtons(inRun ? 'К первой теме' : 'Закрыть', true, null);
         lessonState.onNext = () => {
             closeLesson();
@@ -10798,7 +11309,7 @@ function lessonTail(scoreLine) {
     }
     // В режиме «Продолжить путь» карточки темы идут сразу: вспоминание сразу после урока
     if (window.pathRun && window.pathRun.active) {
-        sayLesson(`Урок пройден!${scoreLine} Теперь закрепим на карточках, пока свежо.`, 'happy', 'bounce');
+        sayLesson(`Урок пройден.${scoreLine} Дальше карточки, пока свежо.`, 'happy', 'bounce');
         setLessonButtons('К карточкам', true, null);
         lessonState.onNext = () => {
             setLessonButtons('…', false, null);
@@ -10808,7 +11319,7 @@ function lessonTail(scoreLine) {
     }
     // Урок и его карточки неделимы: сразу ведём к карточкам темы, пока свежо
     const kgSubject = typeof currentKgSubject !== 'undefined' ? currentKgSubject : undefined;
-    sayLesson(`Урок пройден!${scoreLine} Теперь закрепим на карточках этой темы, пока свежо.`, 'happy', 'bounce');
+    sayLesson(`Урок пройден.${scoreLine} Дальше карточки темы, пока свежо.`, 'happy', 'bounce');
     setLessonButtons('К карточкам', true, 'К графу');
     lessonState.onNext = () => {
         closeLesson();
@@ -10827,6 +11338,7 @@ function restartLesson() {
     lessonState.score = 0;
     lessonState.onNext = null;
     lessonState.onSecondary = null;
+    lessonState.attempts = {};
     renderLessonScreen();
 }
 
@@ -10846,9 +11358,14 @@ window.lessonNext = function() {
         lessonState.idx = 0;
         renderLessonScreen();
     } else if (lessonState.phase === 'screens') {
+        const cur = lessonState.screens[lessonState.idx];
+        if (cur && cur.ask && !lessonState.attempts[lessonState.idx]) return;   // сначала попытка, потом дальше
+        lessonScreenLeave();
         if (lessonState.idx < lessonState.screens.length - 1) {
             lessonState.idx += 1;
             renderLessonScreen();
+        } else if (lessonOffersAnalogy()) {
+            renderLessonAnalogy();
         } else if (lessonState.checks.length) {
             lessonState.phase = 'check';
             lessonState.idx = 0;
@@ -10873,6 +11390,7 @@ window.lessonSecondaryAction = function() {
         return;
     }
     if (lessonState.phase === 'screens' && lessonState.idx > 0) {
+        lessonScreenLeave();
         lessonState.idx -= 1;
         renderLessonScreen();
     }
@@ -10891,7 +11409,7 @@ window.openLesson = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки урока:', e);
-        alert('Не удалось загрузить урок. Проверь связь.');
+        alert('Не удалось загрузить урок. Проверьте связь.');
         return;
     }
     if (!data.lesson || !(data.lesson.screens || []).length) {
@@ -10916,29 +11434,53 @@ window.openLesson = async function(nodeId) {
         checks: data.lesson.check || [],
         facts: data.facts || [],
         factsShown: false,
-        hasPretest: (data.lesson.check || []).length > 0,
+        pretest: data.pretest || null,
+        hasPretest: !!data.pretest,
         pretestChoice: null,
-        phase: (data.lesson.check || []).length > 0 ? 'pretest' : 'screens',
+        phase: data.pretest ? 'pretest' : 'screens',
         idx: 0,
         score: 0,
         answered: false,
         typingDone: null,
         onNext: null,
-        onSecondary: null
+        onSecondary: null,
+        // Урок как серия вопросов: попытки по экранам, отметки «ошибся / удивило» (→ карточки из понимания), чтение экранов
+        nodeName: data.node.name,
+        subject: data.subject || (typeof currentKgSubject !== 'undefined' ? currentKgSubject : ''),
+        delivery: data.delivery || { variant: 'instant', typing: false },
+        learnerContext: data.from_deck ? { asked: true } : (data.learner_context || { asked: true }),
+        analogyCheck: !!data.analogy_check,
+        attempts: {},
+        marks: {},
+        events: [],
+        screenT0: 0,
+        analogyDone: false,
+        completed: false
     };
     const nameEl = document.getElementById('lesson-node-name');
     if (nameEl) nameEl.textContent = data.node.name;
     const tierEl = document.getElementById('lesson-tier-badge');
     if (tierEl) tierEl.textContent = data.intro ? 'Вводный урок' : (LESSON_TIER_NAMES[data.node.tier] || '');
 
+    applyLessonDeliveryMode();
     modal.classList.remove('hidden');
     // Кот появляется вместе с уроком — один раз, а не на каждой реплике
     if (!prefersReducedMotion()) restartCssAnimation(document.getElementById('lesson-cat'), 'cat-enter');
+    // Один раз на предмет: зачем учит и что уже знает (можно пропустить)
+    if (!lessonState.learnerContext.asked) {
+        renderLessonContextForm();
+        return;
+    }
     if (lessonState.phase === 'pretest') renderLessonPretest();
     else renderLessonScreen();
 };
 
 window.closeLesson = function() {
+    if (lessonState && !lessonState.completed && lessonState.screens.length) {
+        lessonScreenLeave();
+        lessonLogEvent('close', { screen: lessonState.idx, payload: { phase: lessonState.phase } });
+    }
+    lessonFlushEvents();
     clearTimeout(lessonTypeTimer);
     lessonTypeTimer = null;
     stopMascot(document.getElementById('lesson-cat'));
@@ -10951,6 +11493,820 @@ window.closeLesson = function() {
     const modal = document.getElementById('lesson-modal');
     if (modal) modal.classList.add('hidden');
 };
+
+// ============================================================================
+// УРОК КАК СЕРИЯ ВОПРОСОВ: действие → короткое объяснение как ответ на попытку → следующая мысль.
+// Кот — реакция на ответ (1–6 слов: рад / удивлён / подкалывает / нейтрален), а не автор длинных объяснений.
+// Текст по умолчанию появляется сразу целиком; печать по буквам — только по выбору в настройках
+// или в варианте эксперимента «typing» (сервер назначает вариант: delivery.variant).
+// ============================================================================
+const LESSON_TYPING_KEY = 'dg_lesson_typing';
+const LESSON_REACTIONS = {
+    glad:      { emo: 'cheer',     reaction: 'bounce', lines: ['Да!', 'В точку.', 'Так и есть.', 'Точно.'] },
+    surprised: { emo: 'surprised', reaction: 'shake',  lines: ['Ого. Неочевидно, да?', 'Хм, мимо.', 'Ловушка сработала.'] },
+    tease:     { emo: 'wink',      reaction: null,     lines: ['Почти.', 'Попались?', 'Так думают многие.'] },
+    neutral:   { emo: 'idle',      reaction: null,     lines: ['Смотрим.', 'Вот как.', 'Запомним.'] }
+};
+
+function lessonTypingPref() {
+    try { return localStorage.getItem(LESSON_TYPING_KEY) === '1'; } catch (_) { return false; }
+}
+
+function lessonTypingEnabled() {
+    if (prefersReducedMotion()) return false;
+    const d = lessonState && lessonState.delivery;
+    // Идёт эксперимент — решает вариант (иначе данные смешаются); без эксперимента — настройка пользователя
+    if (d && d.mode && d.mode !== 'off') return !!d.typing;
+    return lessonTypingPref();
+}
+
+function updateLessonTypingUI() {
+    const on = lessonTypingPref();
+    const instant = document.getElementById('btn-lesson-text-instant');
+    const typing = document.getElementById('btn-lesson-text-typing');
+    if (instant) instant.classList.toggle('cfg-option-on', !on);
+    if (typing) typing.classList.toggle('cfg-option-on', on);
+}
+
+window.setLessonTypingPref = function(on) {
+    try { localStorage.setItem(LESSON_TYPING_KEY, on ? '1' : '0'); } catch (_) { /* выбор просто не запомнится */ }
+    updateLessonTypingUI();
+};
+window.updateLessonTypingUI = updateLessonTypingUI;
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', updateLessonTypingUI);
+else updateLessonTypingUI();
+
+// «Тихий» режим (по умолчанию): кот маленький, рядом с ответом, текст — обычный блок без «хвостика» реплики.
+// Вариант «typing»: кот рассказывает, текст печатается (как было) — для сравнения в эксперименте.
+function applyLessonDeliveryMode() {
+    const modal = document.getElementById('lesson-modal');
+    if (!modal || !lessonState) return;
+    const voice = lessonTypingEnabled();
+    modal.classList.toggle('lesson-quiet', !voice);
+    modal.classList.toggle('lesson-voice', voice);
+    modal.dataset.variant = (lessonState.delivery && lessonState.delivery.variant) || 'instant';
+}
+
+function setLessonReaction(kind, seed) {
+    const line = document.getElementById('lesson-cat-say');
+    if (!kind) {
+        if (line) { line.textContent = ''; line.classList.add('hidden'); }
+        return;
+    }
+    const r = LESSON_REACTIONS[kind] || LESSON_REACTIONS.neutral;
+    const text = r.lines[Math.abs(seed || 0) % r.lines.length];
+    setLessonCat(r.emo, r.reaction);
+    if (line) {
+        line.textContent = text;
+        line.classList.remove('hidden');
+        if (!prefersReducedMotion()) restartCssAnimation(line, 'bubble-swap');
+    }
+}
+
+function clearLessonAnswerArea() {
+    ['lesson-explain', 'lesson-tools'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.innerHTML = ''; el.classList.add('hidden'); }
+    });
+    setLessonReaction(null);
+}
+
+// ---------------------------------------------------------------------------
+// Чтение: время на экране, пропуски, ответы → /lesson-events (эксперимент с подачей текста)
+// ---------------------------------------------------------------------------
+function lessonWords(text) {
+    return (String(text || '').match(/[\wА-Яа-яЁё]+/g) || []).length;
+}
+
+function lessonLogEvent(kind, extra = {}) {
+    if (!lessonState || !lessonState.events || !lessonState.nodeId) return;
+    lessonState.events.push({ kind, ...extra });
+    if (lessonState.events.length >= 25) lessonFlushEvents();
+}
+
+function lessonFlushEvents() {
+    if (!lessonState || !lessonState.events || !lessonState.events.length) return;
+    const events = lessonState.events.splice(0, lessonState.events.length);
+    try {
+        queueRequest(`/api/path/node/${lessonState.nodeId}/lesson-events`, { events });   // аналитика не мешает уроку, но и не теряется
+    } catch (_) { /* аналитика не мешает уроку */ }
+}
+
+function lessonScreenEnter() {
+    if (!lessonState) return;
+    lessonState.screenT0 = Date.now();
+    lessonState.screenExplainT0 = 0;
+}
+
+function lessonScreenLeave() {
+    if (!lessonState || !lessonState.screenT0 || lessonState.phase !== 'screens') return;
+    const s = lessonState.screens[lessonState.idx];
+    if (!s) return;
+    const words = lessonWords(s.say) + lessonWords(s.ask && s.ask.q);
+    const payload = { typing: lessonTypingEnabled() };
+    if (lessonState.screenExplainT0) payload.explain_ms = Date.now() - lessonState.screenExplainT0;
+    lessonLogEvent('screen', { screen: lessonState.idx, duration_ms: Date.now() - lessonState.screenT0, words, payload });
+    lessonState.screenT0 = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Экран-вопрос
+// ---------------------------------------------------------------------------
+function lessonNorm(text) {
+    return String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/,/g, '.').replace(/[^\wа-я0-9.]+/gi, ' ').trim().replace(/\.$/, '');
+}
+
+// Вписанное слово засчитывается с точностью до окончания: «массу» = «масса», «27,3» = «27.3»
+function lessonTypedMatches(value, ask) {
+    const v = lessonNorm(value);
+    if (!v) return false;
+    return [ask.answer, ...(ask.accept || [])].some(ans => {
+        const a = lessonNorm(ans);
+        if (v === a) return true;
+        if (/\d/.test(a) || v.length < 4 || a.length < 4) return false;
+        const k = Math.max(4, Math.min(v.length, a.length) - 2);
+        return v.slice(0, k) === a.slice(0, k);
+    });
+}
+
+function renderLessonAsk(s) {
+    const ask = s.ask;
+    const attempt = lessonState.attempts[lessonState.idx];
+    sayLesson(ask.q, 'think');
+    const optionsEl = document.getElementById('lesson-options');
+    if (!optionsEl) return;
+    if (ask.kind === 'choose') {
+        ask.options.forEach((opt, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'lesson-option w-full text-left rounded-xl text-sm transition-all cursor-pointer';
+            btn.style.animationDelay = prefersReducedMotion() ? '' : `${i * 45}ms`;
+            btn.textContent = opt;
+            btn.onclick = () => answerLessonAsk(i);
+            optionsEl.appendChild(btn);
+        });
+    } else {
+        const isType = ask.kind === 'type';
+        const form = document.createElement('form');
+        form.className = 'lesson-ask-form';
+        form.innerHTML = `
+            ${isType
+                ? '<input id="lesson-ask-input" class="lesson-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60" placeholder="Слово на месте ___">'
+                : '<textarea id="lesson-ask-input" class="lesson-input" rows="2" maxlength="300" placeholder="Ваш вариант — необязательно"></textarea>'}
+            <button type="submit" class="lesson-ask-submit">${isType ? 'Проверить' : 'Показать ответ'}</button>`;
+        form.onsubmit = (e) => {
+            e.preventDefault();
+            const input = document.getElementById('lesson-ask-input');
+            const value = input ? input.value.trim() : '';
+            if (isType && !value) { if (input) input.focus(); return; }
+            answerLessonAsk(value);
+        };
+        optionsEl.appendChild(form);
+    }
+    if (attempt) showLessonAskResult(s, attempt, false);
+}
+
+function syncLessonAskButtons(s) {
+    const isLast = lessonState.idx === lessonState.screens.length - 1;
+    if (lessonState.attempts[lessonState.idx]) {
+        lessonState.onSecondary = null;
+        const nextLabel = isLast ? (lessonOffersAnalogy() || lessonState.checks.length ? 'Дальше' : 'Завершить урок') : 'Далее';
+        setLessonButtons(nextLabel, true, lessonState.idx > 0 ? 'Назад' : null);
+        return;
+    }
+    setLessonButtons(s.ask.kind === 'choose' ? 'Выберите вариант' : 'Сначала ответ', false, 'Не знаю');
+    lessonState.onSecondary = () => answerLessonAsk(null);
+}
+
+// Попытка на экране: choice — индекс варианта, вписанный текст или null («Не знаю»)
+function answerLessonAsk(choice) {
+    if (!lessonState || lessonState.phase !== 'screens') return;
+    const idx = lessonState.idx;
+    const s = lessonState.screens[idx];
+    if (!s || !s.ask || lessonState.attempts[idx]) return;
+    const ask = s.ask;
+    const skipped = choice === null || choice === undefined || choice === '';
+    let correct = null;
+    if (!skipped && ask.kind === 'choose') correct = choice === ask.answer;
+    else if (!skipped && ask.kind === 'type') correct = lessonTypedMatches(choice, ask);
+    const attempt = { choice: skipped ? null : choice, correct, skipped };
+    lessonState.attempts[idx] = attempt;
+    lessonState.screenExplainT0 = Date.now();
+
+    // Ошибка и «не знаю» в вопросе с верным ответом — повод показать карточки этого экрана первыми
+    if (ask.kind !== 'think' && (correct === false || skipped)) {
+        lessonState.marks[idx] = { ...(lessonState.marks[idx] || {}), erred: true };
+    }
+    lessonLogEvent(skipped ? 'skip' : 'answer', { screen: idx, payload: { kind: ask.kind, correct, auto: !!ask.auto } });
+    showLessonAskResult(s, attempt, true);
+    syncLessonAskButtons(s);
+}
+
+function lessonEndSentence(text) {
+    const t = String(text || '').trim();
+    return !t || /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+// Объяснение — ответ на попытку: «Вы выбрали X — но …», затем сама мысль экрана
+function lessonFraming(ask, attempt) {
+    if (ask.kind === 'choose') {
+        const right = ask.options[ask.answer];
+        if (attempt.skipped) return `Верный ответ — «${right}».`;
+        if (attempt.correct) return `Да, «${right}».`;
+        const picked = ask.options[attempt.choice];
+        const why = (ask.why_not || [])[attempt.choice];
+        return why ? lessonEndSentence(`Вы выбрали «${picked}» — но ${why}`) : `Вы выбрали «${picked}» — а верно «${right}».`;
+    }
+    if (ask.kind === 'type') {
+        if (attempt.skipped) return `Ответ — «${ask.answer}».`;
+        if (attempt.correct) return `Да, «${ask.answer}».`;
+        return `Вы написали «${attempt.choice}» — а здесь «${ask.answer}».`;
+    }
+    return attempt.skipped ? '' : `Ваш вариант: «${attempt.choice}». Сравните:`;
+}
+
+function showLessonAskResult(s, attempt, fresh) {
+    const ask = s.ask;
+    if (ask.kind === 'choose') {
+        document.querySelectorAll('#lesson-options .lesson-option').forEach((btn, i) => {
+            btn.disabled = true;
+            btn.classList.remove('cursor-pointer');
+            if (i === ask.answer) btn.classList.add('lesson-option-correct');
+            else if (i === attempt.choice) btn.classList.add('lesson-option-wrong');
+            else btn.classList.add('lesson-option-dim');
+        });
+    } else {
+        const input = document.getElementById('lesson-ask-input');
+        if (input) {
+            input.value = attempt.choice || '';
+            input.disabled = true;
+            input.classList.toggle('lesson-input-ok', attempt.correct === true);
+            input.classList.toggle('lesson-input-bad', attempt.correct === false);
+        }
+        const submit = document.querySelector('#lesson-options .lesson-ask-submit');
+        if (submit) submit.remove();
+    }
+
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        const framing = lessonFraming(ask, attempt);
+        explain.innerHTML = `${framing ? `<p class="lesson-explain-lead">${escapeHTML(framing)}</p>` : ''}<p class="lesson-explain-text"></p>`;
+        explain.classList.remove('hidden');
+        const textEl = explain.querySelector('.lesson-explain-text');
+        if (textEl) textEl.textContent = s.say || '';
+        if (fresh && !prefersReducedMotion()) restartCssAnimation(explain, 'bubble-swap');
+    }
+
+    // Реакция кота — короткая, рядом с ответом
+    const seed = lessonState.idx + (attempt.choice === null ? 0 : String(attempt.choice).length);
+    let kind = 'neutral';
+    if (attempt.correct === true) kind = 'glad';
+    else if (attempt.correct === false) kind = (lessonState.idx % 2 === 0) ? 'surprised' : 'tease';
+    setLessonReaction(kind, seed);
+
+    renderLessonSurpriseToggle();
+}
+
+// «Удивило»: отметка экрана, чьи карточки пойдут первыми (неожиданное запоминается)
+function renderLessonSurpriseToggle() {
+    const tools = document.getElementById('lesson-tools');
+    if (!tools || !lessonState || lessonState.intro) return;
+    const idx = lessonState.idx;
+    const on = !!(lessonState.marks[idx] && lessonState.marks[idx].surprised);
+    tools.innerHTML = `
+        <button type="button" class="lesson-chip-btn ${on ? 'is-on' : ''}" aria-pressed="${on}" onclick="toggleLessonSurprise()">
+            <span class="material-symbols-outlined">bolt</span><span>${on ? 'Удивило — отмечено' : 'Удивило'}</span>
+        </button>`;
+    tools.classList.remove('hidden');
+}
+
+window.toggleLessonSurprise = function() {
+    if (!lessonState) return;
+    const idx = lessonState.idx;
+    const cur = lessonState.marks[idx] || {};
+    lessonState.marks[idx] = { ...cur, surprised: !cur.surprised };
+    if (!cur.surprised) lessonLogEvent('surprise', { screen: idx });
+    renderLessonSurpriseToggle();
+};
+
+// Карточки экранов, где человек ошибся или удивился: сервер ставит им флаг, и они идут первыми
+function lessonUnderstandingFlags() {
+    if (!lessonState || !lessonState.marks) return [];
+    const flags = [];
+    Object.entries(lessonState.marks).forEach(([idx, m]) => {
+        const s = lessonState.screens[Number(idx)];
+        if (!s || !Array.isArray(s.cards)) return;
+        const reason = m.erred ? 'erred' : (m.surprised ? 'surprised' : null);
+        if (!reason) return;
+        s.cards.forEach(id => flags.push({ card_id: id, reason }));
+    });
+    return flags.slice(0, 60);
+}
+
+// ---------------------------------------------------------------------------
+// Своя аналогия: после экранов, до проверки. Необязательно; дешёвая проверка «где ломается»
+// ---------------------------------------------------------------------------
+function lessonOffersAnalogy() {
+    return !!(lessonState && !lessonState.intro && !lessonState.analogyDone && lessonState.screens.length >= 2);
+}
+
+function lessonAfterScreens() {
+    lessonState.onNext = null;
+    lessonState.onSecondary = null;
+    if (lessonState.checks.length) {
+        lessonState.phase = 'check';
+        lessonState.idx = 0;
+        renderLessonCheck();
+    } else {
+        finishLesson();
+    }
+}
+
+function renderLessonAnalogy() {
+    lessonState.phase = 'analogy';
+    lessonState.analogyDone = true;
+    clearLessonExtras();
+    renderLessonProgress();
+    sayLesson(`Придумайте свою аналогию к теме «${lessonState.nodeName || 'урока'}». На что это похоже из вашей жизни?`, 'think');
+    const optionsEl = document.getElementById('lesson-options');
+    if (optionsEl) {
+        optionsEl.innerHTML = `
+            <div class="lesson-ask-form">
+                <label for="lesson-analogy-input" class="lesson-field-label">Своя аналогия — необязательно</label>
+                <textarea id="lesson-analogy-input" class="lesson-input" rows="3" maxlength="500" placeholder="Это как …"></textarea>
+            </div>`;
+        const input = document.getElementById('lesson-analogy-input');
+        if (input) input.addEventListener('input', () => {
+            const has = input.value.trim().length >= 3;
+            setLessonButtons(has ? (lessonState.analogyCheck ? 'Проверить' : 'Сохранить') : 'Пропустить', true, has ? 'Пропустить' : null);
+        });
+    }
+    setLessonButtons('Пропустить', true, null);
+    lessonState.onSecondary = () => { lessonLogEvent('analogy_skip'); lessonAfterScreens(); };
+    lessonState.onNext = () => {
+        const input = document.getElementById('lesson-analogy-input');
+        const text = input ? input.value.trim() : '';
+        if (text.length < 3) { lessonLogEvent('analogy_skip'); lessonAfterScreens(); return; }
+        submitLessonAnalogy(text);
+    };
+}
+
+async function submitLessonAnalogy(text) {
+    setLessonButtons('…', false, null);
+    const input = document.getElementById('lesson-analogy-input');
+    if (input) input.disabled = true;
+    let data = null;
+    try {
+        const res = await apiFetch(`/api/path/node/${lessonState.nodeId}/analogy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text })
+        });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    } catch (e) {
+        console.error('Аналогия не сохранилась:', e);
+        if (input) input.disabled = false;
+        setLessonButtons('Повторить', true, 'Пропустить');
+        return;
+    }
+    if (!lessonState) return;
+    const explain = document.getElementById('lesson-explain');
+    if (explain) {
+        const lead = data.breaks ? 'Где аналогия ломается:' : (data.note || 'Сохранено. Аналогия будет на обороте карточек темы.');
+        explain.innerHTML = `<p class="lesson-explain-lead">${escapeHTML(lead)}</p>${data.breaks ? '<p class="lesson-explain-text"></p>' : ''}`;
+        const t = explain.querySelector('.lesson-explain-text');
+        if (t) t.textContent = data.breaks;
+        explain.classList.remove('hidden');
+    }
+    setLessonReaction(data.breaks ? 'tease' : 'glad', text.length);
+    setLessonButtons(lessonState.checks.length ? 'Проверим себя' : 'Завершить урок', true, null);
+    lessonState.onSecondary = null;
+    lessonState.onNext = () => lessonAfterScreens();
+}
+
+// ---------------------------------------------------------------------------
+// Контекст ученика: один раз на предмет, два поля, можно пропустить
+// ---------------------------------------------------------------------------
+function lessonStartAfterContext() {
+    lessonState.onNext = null;
+    lessonState.onSecondary = null;
+    lessonState.learnerContext = { ...(lessonState.learnerContext || {}), asked: true };
+    if (lessonState.phase === 'pretest') renderLessonPretest();
+    else renderLessonScreen();
+}
+
+function renderLessonContextForm() {
+    clearLessonExtras();
+    renderLessonProgress();
+    sayLesson('Два вопроса один раз на предмет — по ним подберём примеры в новых уроках.', 'idle');
+    const optionsEl = document.getElementById('lesson-options');
+    if (optionsEl) {
+        optionsEl.innerHTML = `
+            <div class="lesson-ask-form">
+                <label for="lesson-ctx-goal" class="lesson-field-label">Зачем вы это учите?</label>
+                <input id="lesson-ctx-goal" class="lesson-input" type="text" maxlength="300" placeholder="Экзамен в июне, работа, интерес…">
+                <label for="lesson-ctx-known" class="lesson-field-label">Что уже знаете по теме?</label>
+                <input id="lesson-ctx-known" class="lesson-input" type="text" maxlength="300" placeholder="Ничего / школьный курс / работаю с этим">
+            </div>`;
+    }
+    setLessonButtons('Сохранить', true, 'Пропустить');
+    const save = async (skip) => {
+        const goal = skip ? '' : ((document.getElementById('lesson-ctx-goal') || {}).value || '').trim();
+        const known = skip ? '' : ((document.getElementById('lesson-ctx-known') || {}).value || '').trim();
+        setLessonButtons('…', false, null);
+        try {
+            await apiFetch(`/api/path/${encodeURIComponent(lessonState.subject || 'all')}/learner-context`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ goal, known, skip: skip || !(goal || known) })
+            });
+        } catch (e) {
+            console.error('Контекст не сохранился:', e);   // урок не блокируем: спросим в следующий раз
+        }
+        if (lessonState) lessonStartAfterContext();
+    };
+    lessonState.onNext = () => save(false);
+    lessonState.onSecondary = () => save(true);
+}
+// ============================================================================
+// ПРЕДТЕСТ ТЕМЫ: вопрос ДО урока, который полезно немного «проиграть».
+// Шаг 1 — своя догадка без вариантов (по форме вариантов не угадать; «Не знаю» — один тап).
+// Шаг 2 — варианты (выбор, оценка числа, порядок) и отметка «Уверен / Сомневаюсь» до или вместе с ответом.
+// Шаг 3 — реакция: уверенная ошибка получает отдельное «Неожиданно? Вот почему» (гиперкоррекция),
+// объяснение отвечает на ошибку ученика, а не читает лекцию. Текст появляется сразу, без печати.
+// Ответ уходит в журнал (POST /api/path/node/{id}/pretest): по нему видно «слишком очевидные» вопросы,
+// а уверенная ошибка делает первое повторение связанных карточек чуть раньше.
+// Старый курс без предтеста отдаёт первый вопрос проверки (legacy): его ответ не раскрываем — урок спросит его ещё раз.
+// ============================================================================
+
+const PRETEST_CONFIDENCE = [
+    { value: 'sure', label: 'Уверен' },
+    { value: 'unsure', label: 'Сомневаюсь' }
+];
+
+// Реплика кота в предтесте — сразу целиком, без эффекта печати
+function pretestSay(text, emotion, reaction) {
+    clearTimeout(lessonTypeTimer);
+    lessonTypeTimer = null;
+    if (lessonState) lessonState.typingDone = null;
+    const textEl = document.getElementById('lesson-text');
+    if (textEl) {
+        textEl.textContent = text;
+        textEl.classList.remove('is-typing');
+    }
+    setLessonCat(emotion || 'idle', reaction);
+}
+
+function pretestParseNumber(text) {
+    const m = String(text || '').replace(/\s+/g, '').match(/-?\d+(?:[.,]\d+)?/);
+    return m ? parseFloat(m[0].replace(',', '.')) : null;
+}
+
+function pretestFormatNumber(value) {
+    if (value === null || value === undefined || !isFinite(value)) return '';
+    const rounded = Math.abs(value) >= 100 ? Math.round(value) : Math.round(value * 100) / 100;
+    return String(rounded).replace('.', ',');
+}
+
+// Та же проверка, что на сервере (app/services/pretest.py::check_answer): итог виден сразу, без ожидания сети
+function pretestIsCorrect(item, choice) {
+    if (!item) return false;
+    if (item.kind === 'number') {
+        const value = Number(choice);
+        const answer = Number(item.answer);
+        if (!isFinite(value) || !isFinite(answer)) return false;
+        const tol = Number(item.tol) || 0.2;
+        const margin = answer ? Math.abs(answer) * tol : tol * ((Number(item.max) || 1) - (Number(item.min) || 0));
+        return Math.abs(value - answer) <= margin + 1e-9;
+    }
+    if (item.kind === 'order') {
+        const shown = item.shown || item.items || [];
+        const correct = item.items || [];
+        return Array.isArray(choice) && choice.length === correct.length && choice.every((idx, pos) => shown[idx] === correct[pos]);
+    }
+    return Number(choice) === Number(item.answer);
+}
+
+function pretestLog(choice, correct) {
+    const pt = lessonState && lessonState.pt;
+    if (!pt || !pt.item || !pt.item.id) return;
+    const body = {
+        question_id: pt.item.id,
+        choice,
+        guess: pt.guess || null,
+        confidence: pt.confidence || null,
+        time_ms: Math.max(0, Date.now() - pt.startedAt)
+    };
+    // Журнал не должен задерживать урок и не теряться: запись идёт через очередь (повтор при сбое сети, без дублей)
+    try {
+        queueRequest(`/api/path/node/${lessonState.nodeId}/pretest`, body);
+    } catch (e) {
+        console.warn('Не удалось записать ответ предтеста:', e);
+    }
+}
+
+// ---- Шаг 1: своя догадка ----------------------------------------------------
+function renderPretestGuess() {
+    const pt = lessonState.pt;
+    const item = pt.item;
+    clearLessonExtras();
+    renderLessonProgress();
+    pretestSay('Сначала угадайте. Ошибка здесь полезна: так лучше запомнится.', 'think');
+
+    const box = document.getElementById('lesson-options');
+    if (!box) return;
+    box.innerHTML = `
+        <p class="pt-question">${escapeHTML(item.q)}</p>
+        <div class="pt-guess">
+            <label for="pt-guess-input" class="pt-label">Ваша догадка</label>
+            <input id="pt-guess-input" class="pt-input" type="text" maxlength="120" autocomplete="off" enterkeyhint="done"
+                ${item.kind === 'number' ? 'inputmode="decimal" placeholder="Число навскидку"' : 'placeholder="Пара слов — как вы думаете"'}>
+        </div>`;
+    const input = document.getElementById('pt-guess-input');
+    const sync = () => setLessonButtons('Дальше', !!input.value.trim(), 'Не знаю');
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && input.value.trim()) {
+            e.preventDefault();
+            submitPretestGuess(input.value);
+        }
+    });
+    sync();
+    lessonState.onNext = () => submitPretestGuess(input.value);
+    lessonState.onSecondary = () => submitPretestGuess('');
+    // Клавиатуру не открываем сами: на телефоне она закрыла бы вопрос; фокус — только на широком экране
+    if (window.matchMedia && window.matchMedia('(min-width: 768px)').matches) input.focus();
+}
+
+function submitPretestGuess(text) {
+    const pt = lessonState && lessonState.pt;
+    if (!pt || pt.step !== 'guess') return;
+    pt.guess = String(text || '').trim().slice(0, 120);
+    pt.step = 'answer';
+    renderPretestAnswer();
+}
+
+// ---- Шаг 2: варианты и уверенность ------------------------------------------
+function renderPretestAnswer() {
+    const pt = lessonState.pt;
+    const item = pt.item;
+    clearLessonExtras();
+    renderLessonProgress();
+    const lead = pt.guess ? `Ваша догадка: «${pt.guess}». ` : '';
+    const ask = item.kind === 'number' ? 'Теперь отметьте число на шкале.'
+        : item.kind === 'order' ? 'Теперь расставьте по порядку: нажимайте по очереди.'
+        : 'Теперь выберите вариант.';
+    pretestSay(`${lead}${ask}`, 'think');
+
+    const box = document.getElementById('lesson-options');
+    if (!box) return;
+    box.innerHTML = `<p class="pt-question">${escapeHTML(item.q)}</p>`;
+    const body = document.createElement('div');
+    body.className = 'pt-answer';
+    box.appendChild(body);
+    if (item.kind === 'number') renderPretestNumber(body, item);
+    else if (item.kind === 'order') renderPretestOrder(body, item);
+    else renderPretestChoice(body, item);
+
+    const conf = document.createElement('div');
+    conf.className = 'pt-confidence';
+    conf.setAttribute('role', 'group');
+    conf.setAttribute('aria-label', 'Насколько вы уверены');
+    PRETEST_CONFIDENCE.forEach(c => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pt-conf-btn';
+        btn.dataset.value = c.value;
+        btn.textContent = c.label;
+        btn.setAttribute('aria-pressed', 'false');
+        btn.onclick = () => setPretestConfidence(c.value);
+        conf.appendChild(btn);
+    });
+    box.appendChild(conf);
+    updatePretestButtons();
+    lessonState.onSecondary = null;
+}
+
+function renderPretestChoice(body, item) {
+    (item.options || []).forEach((opt, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lesson-option pt-option w-full text-left rounded-xl text-sm transition-all cursor-pointer';
+        btn.textContent = opt;
+        btn.onclick = () => {
+            if (lessonState.pt.step !== 'answer') return;
+            lessonState.pt.choice = i;
+            body.querySelectorAll('.pt-option').forEach((b, j) => b.classList.toggle('lesson-option-picked', j === i));
+            updatePretestButtons();
+            maybeSubmitPretest();
+        };
+        body.appendChild(btn);
+    });
+}
+
+function renderPretestNumber(body, item) {
+    const pt = lessonState.pt;
+    const lo = Number(item.min), hi = Number(item.max);
+    const step = Number(item.step) || (hi - lo) / 100 || 1;
+    const fromGuess = pretestParseNumber(pt.guess);
+    const start = fromGuess !== null ? Math.min(hi, Math.max(lo, fromGuess)) : lo + (hi - lo) / 2;
+    pt.choice = fromGuess !== null ? start : null;   // догадка числом — уже ответ, шкалу можно не трогать
+    body.innerHTML = `
+        <div class="pt-number">
+            <div class="pt-number-row">
+                <input id="pt-number-input" class="pt-input pt-number-input" type="text" inputmode="decimal" autocomplete="off"
+                    value="${pretestFormatNumber(start)}" aria-label="Ваша оценка">
+                <span class="pt-unit">${escapeHTML(item.unit || '')}</span>
+            </div>
+            <input id="pt-number-range" class="pt-range" type="range" min="${lo}" max="${hi}" step="${step}" value="${start}" aria-label="Шкала">
+            <div class="pt-range-ends"><span>${pretestFormatNumber(lo)}</span><span>${pretestFormatNumber(hi)}</span></div>
+        </div>`;
+    const range = body.querySelector('#pt-number-range');
+    const input = body.querySelector('#pt-number-input');
+    range.addEventListener('input', () => {
+        pt.choice = Number(range.value);
+        input.value = pretestFormatNumber(pt.choice);
+        updatePretestButtons();
+    });
+    input.addEventListener('input', () => {
+        const v = pretestParseNumber(input.value);
+        pt.choice = v;
+        if (v !== null) range.value = String(Math.min(hi, Math.max(lo, v)));
+        updatePretestButtons();
+    });
+}
+
+function renderPretestOrder(body, item) {
+    const pt = lessonState.pt;
+    pt.order = [];
+    const shown = item.shown || item.items || [];
+    const draw = () => {
+        body.querySelectorAll('.pt-order-item').forEach((btn, i) => {
+            const pos = pt.order.indexOf(i);
+            btn.classList.toggle('is-placed', pos >= 0);
+            const badge = btn.querySelector('.pt-order-num');
+            if (badge) badge.textContent = pos >= 0 ? String(pos + 1) : '';
+        });
+        pt.choice = pt.order.length === shown.length ? pt.order.slice() : null;
+        updatePretestButtons();
+    };
+    shown.forEach((text, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lesson-option pt-order-item w-full text-left rounded-xl text-sm transition-all cursor-pointer';
+        btn.innerHTML = `<span class="pt-order-num" aria-hidden="true"></span><span class="pt-order-text">${escapeHTML(text)}</span>`;
+        btn.onclick = () => {
+            if (pt.step !== 'answer') return;
+            const pos = pt.order.indexOf(i);
+            // Повторное нажатие снимает пункт и всё, что поставлено после него
+            if (pos >= 0) pt.order = pt.order.slice(0, pos);
+            else pt.order.push(i);
+            draw();
+            maybeSubmitPretest();
+        };
+        body.appendChild(btn);
+    });
+    draw();
+}
+
+function setPretestConfidence(value) {
+    const pt = lessonState && lessonState.pt;
+    if (!pt || pt.step !== 'answer') return;
+    pt.confidence = value;
+    document.querySelectorAll('#lesson-options .pt-conf-btn').forEach(b => {
+        const on = b.dataset.value === value;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    updatePretestButtons();
+    // Выбор варианта уже сделан — отметка уверенности сразу отправляет ответ (для числа нужна ещё кнопка: шкалу двигают долго)
+    if (pt.item.kind !== 'number') maybeSubmitPretest();
+}
+
+function pretestReady() {
+    const pt = lessonState.pt;
+    if (pt.item.kind === 'number') return pt.choice !== null && isFinite(pt.choice);
+    if (pt.item.kind === 'order') return Array.isArray(pt.choice);
+    return pt.choice !== null && pt.choice !== undefined;
+}
+
+function updatePretestButtons() {
+    const pt = lessonState && lessonState.pt;
+    if (!pt || pt.step !== 'answer') return;
+    const ready = pretestReady();
+    if (!pt.confidence) {
+        setLessonButtons(ready ? 'Отметьте: уверены или нет' : (pt.item.kind === 'order' ? 'Расставьте пункты' : 'Выберите ответ'), false, null);
+        lessonState.onNext = null;
+        return;
+    }
+    setLessonButtons('Ответить', ready, null);
+    lessonState.onNext = ready ? () => submitPretestAnswer() : null;
+}
+
+function maybeSubmitPretest() {
+    const pt = lessonState && lessonState.pt;
+    if (pt && pt.step === 'answer' && pt.confidence && pretestReady() && pt.item.kind !== 'number') submitPretestAnswer();
+}
+
+// ---- Шаг 3: реакция ---------------------------------------------------------
+function submitPretestAnswer() {
+    const pt = lessonState && lessonState.pt;
+    if (!pt || pt.step !== 'answer' || !pretestReady()) return;
+    pt.step = 'done';
+    lessonState.answered = true;
+    const item = pt.item;
+    const correct = pretestIsCorrect(item, pt.choice);
+    pt.correct = correct;
+    if (item.kind === 'choice' && item.legacy) lessonState.pretestChoice = pt.choice;   // старый курс: урок задаст этот вопрос снова
+    pretestLog(pt.choice, correct);
+    renderPretestFeedback();
+    lessonState.onNext = null;          // дальше — обычный переход «предтест → урок» (lessonNext)
+    lessonState.onSecondary = null;
+    setLessonButtons('Начать урок', true, null);
+}
+
+function renderPretestFeedback() {
+    const pt = lessonState.pt;
+    const item = pt.item;
+    const box = document.getElementById('lesson-options');
+    if (box) {
+        box.querySelectorAll('button').forEach(b => { b.disabled = true; b.classList.remove('cursor-pointer'); });
+        box.querySelectorAll('input').forEach(i => { i.disabled = true; });
+    }
+    const sure = pt.confidence === 'sure';
+
+    // Старый курс: ответ не раскрываем, его даст урок и спросит ещё раз в конце
+    if (item.legacy) {
+        if (box) box.querySelectorAll('.pt-option').forEach((b, i) => b.classList.add(i === pt.choice ? 'lesson-option-picked' : 'lesson-option-dim'));
+        pretestSay('Ваш вариант записан. В конце урока спрошу ещё раз.', 'happy', 'bounce');
+        return;
+    }
+
+    if (box && item.kind === 'choice') {
+        box.querySelectorAll('.pt-option').forEach((b, i) => {
+            b.classList.remove('lesson-option-picked');
+            if (i === item.answer) b.classList.add('lesson-option-correct');
+            else if (i === pt.choice) b.classList.add('lesson-option-wrong');
+            else b.classList.add('lesson-option-dim');
+        });
+    }
+    if (box && item.kind === 'order' && !pt.correct) {
+        const list = document.createElement('ol');
+        list.className = 'pt-order-correct';
+        (item.items || []).forEach(t => {
+            const li = document.createElement('li');
+            li.textContent = t;
+            list.appendChild(li);
+        });
+        box.appendChild(list);
+    }
+
+    const why = String(item.why || '').trim();
+    let lead;
+    if (item.kind === 'number') {
+        lead = `Ваша оценка — ${pretestFormatNumber(pt.choice)}, на деле — ${pretestFormatNumber(Number(item.answer))}${item.unit ? ' ' + item.unit : ''}.`;
+    } else if (item.kind === 'order') {
+        lead = pt.correct ? 'Порядок верный.' : 'Верный порядок — под пунктами.';
+    } else {
+        const miss = (item.miss || [])[pt.choice];
+        lead = pt.correct ? '' : (miss || '');
+    }
+    const answerText = [lead, why].filter(Boolean).join(' ');
+
+    if (!pt.correct && sure) {
+        // Уверенная ошибка — самый сильный момент: отдельная реакция, объяснение как ответ на ошибку
+        if (box) {
+            const badge = document.createElement('div');
+            badge.className = 'pt-surprise';
+            badge.setAttribute('role', 'status');
+            badge.textContent = 'Неожиданно? Вот почему';
+            box.prepend(badge);
+            if (!prefersReducedMotion()) restartCssAnimation(badge, 'pt-surprise-in');
+        }
+        pretestSay(answerText || 'На деле всё иначе — урок покажет почему.', 'surprised', 'shake');
+    } else if (!pt.correct) {
+        pretestSay(`Мимо — и это нормально, так запомнится лучше. ${answerText}`.trim(), 'think');
+    } else if (sure) {
+        pretestSay(`Верно, и вы были уверены. ${answerText}`.trim(), 'happy', 'bounce');
+    } else {
+        pretestSay(`Верно — чутьё не подвело. ${answerText}`.trim(), 'happy', 'bounce');
+    }
+}
+
+// Точка входа из урока (09_lesson.js::renderLessonPretest)
+function startLessonPretest(item) {
+    lessonState.pt = { item, step: 'guess', guess: '', choice: null, confidence: null, order: [], correct: null, startedAt: Date.now() };
+    lessonState.answered = false;
+    // Вопрос ссылается на варианты («что из этого…»): без них свободная догадка бессмысленна — сразу варианты и уверенность.
+    // Флаг needs_options ставит сервер (pretest_quality.needs_options)
+    if (item && item.needs_options) {
+        lessonState.pt.step = 'answer';
+        renderPretestAnswer();
+        return;
+    }
+    renderPretestGuess();
+}
 
 // ============================================================================
 // «ПРОДОЛЖИТЬ ПУТЬ»: ЗАНЯТИЕ ОДНОЙ КНОПКОЙ
@@ -11015,52 +12371,52 @@ function describePathStep(step, isFirst) {
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} на повторение`,
                 say: isFirst
-                    ? 'Начнём с разминки: вспомним то, что пора повторить. Это быстро.'
-                    : 'Ещё один короткий подход повторений — и дальше.',
+                    ? 'Сначала разминка.'
+                    : 'Ещё подход — и дальше.',
                 emo: 'talk'
             };
         case 'cards':
             return {
                 name: `«${step.node_name}» · ${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')}`,
-                say: 'Закрепим тему на карточках: вспоминать сразу после урока полезнее, чем перечитывать.',
+                say: 'Закрепим, пока свежо.',
                 emo: 'happy'
             };
         case 'intro':
             return {
                 name: step.node_name || 'Знакомство с курсом',
-                say: 'Прежде чем начнём — короткая экскурсия: сколько здесь материала, из каких частей он состоит и в каком порядке мы пойдём. Пара минут, без вопросов.',
+                say: 'Сначала карта курса. Пара минут.',
                 emo: 'talk'
             };
         case 'lesson':
             return {
                 name: step.cards ? `${step.node_name} · ${step.cards} ${pathRunPlural(step.cards, 'карточка', 'карточки', 'карточек')}` : step.node_name,
-                say: 'Новая тема! Сначала угадай ответ, потом я объясню. Минуты три.',
+                say: 'Новая тема. Сначала угадать.',
                 emo: 'surprised'
             };
         case 'practice':
             return {
                 name: `${n} ${pathRunPlural(n, 'задание', 'задания', 'заданий')} вперемешку`,
                 say: step.plan_id
-                    ? 'Практика по темам билетов: учимся отличать похожее. Ошибаться здесь нормально.'
-                    : 'Практика вперемешку: учимся отличать похожее. Ошибаться здесь нормально.',
+                    ? 'Похожее по билетам. Ошибаться можно.'
+                    : 'Отличаем похожее. Ошибаться можно.',
                 emo: 'think'
             };
         case 'recap':
             return {
                 name: `${n} ${pathRunPlural(n, 'карточка', 'карточки', 'карточек')} из выученного сегодня`,
-                say: 'Последний подход: вспомним ещё раз то, что учили сегодня. После паузы это запоминается заметно крепче.',
+                say: 'Последний повтор на сегодня.',
                 emo: 'happy'
             };
         case 'ticket':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} письменно`,
-                say: 'Темы для билета пройдены — теперь сам билет. Ответь своими словами, как на экзамене, а я сверю с ключевыми тезисами.',
+                say: 'Теперь сам билет. Своими словами.',
                 emo: 'think'
             };
         case 'drill':
             return {
                 name: `${n} ${pathRunPlural(n, 'билет', 'билета', 'билетов')} на прогон`,
-                say: 'Экзамен скоро — прогоняем билеты. Начнём с тех, что держатся слабее всего.',
+                say: 'Прогоняем слабые билеты.',
                 emo: 'surprised'
             };
         default:
@@ -11143,7 +12499,7 @@ async function fetchPathStep(done) {
 
 pathRun.start = async function(subject, opts = {}) {
     if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
+        alert('Сначала выберите предмет.');
         return;
     }
     triggerHaptic('medium');
@@ -11349,7 +12705,7 @@ pathRun.finish = function(result) {
             secondaryLabel = 'Хватит на сегодня';
             pathRun.onDoneGo = () => pathRun.start(subject, { scope: 'topic', extra: true });
         } else {
-            say = 'Новых тем пока нет: следующие откроются, когда освоишь пройденные в повторениях.';
+            say = 'Новых тем пока нет: следующие откроются, когда освоите пройденные в повторениях.';
         }
         setPathRunView({ say, emo: result.reason === 'topic_done' ? 'proud' : 'sleepy', goLabel, secondaryLabel });
         return;
@@ -11371,7 +12727,7 @@ pathRun.finish = function(result) {
     const reasonText = {
         reviews_left: 'Остальные повторения лучше оставить на потом — короткие подходы работают лучше марафона.',
         limit: 'Норма новых тем на сегодня закрыта — мозгу нужно время, чтобы всё улеглось.',
-        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляни завтра.'
+        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляните завтра.'
     }[result.reason] || '';
     const nextUp = result.next_up ? ` Дальше по пути: «${result.next_up}».` : '';
     const canExtra = result.reason === 'limit' && result.next_up;
@@ -11461,7 +12817,7 @@ function renderStarterExam(exam) {
     if (!el || !text) return;
     el.classList.toggle('starter-exam-on', !!exam.active);
     if (!exam.active) {
-        text.textContent = 'Готовишься к экзамену? Загрузи билеты';
+        text.textContent = 'Готовитесь к экзамену или зачёту? Загрузите вопросы';
     } else if (exam.status === 'matching') {
         text.textContent = 'Разбираю билеты…';
     } else if (exam.status === 'failed') {
@@ -11470,9 +12826,13 @@ function renderStarterExam(exam) {
         const t = exam.tickets || {};
         const d = exam.days_left;
         const ready = exam.readiness ? ` · готовность ${exam.readiness.percent}%` : '';
+        const today = exam.deck && (exam.deck.today_tickets || []).length && typeof examRanges === 'function'
+            ? ` · сегодня билеты ${examRanges(exam.deck.today_tickets)}` : '';
+        const f = typeof examMarksFilter === 'function' ? examMarksFilter(exam.subject || activeRunSubject()) : '';
+        const flash = f ? ` · только ${f.split(',').map(k => (k === 'star' ? 'важное' : 'изменившееся')).join(' и ')}` : '';
         text.textContent = d < 0
             ? 'Экзамен прошёл — выключить режим'
-            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready} · закреплено ${t.strong || 0} из ${t.ok || 0}`;
+            : `Экзамен через ${d} ${pathRunPlural(d, 'день', 'дня', 'дней')}${ready}${today || ` · закреплено ${t.strong || 0} из ${t.ok || 0}`}${flash}`;
     }
 }
 
@@ -11484,9 +12844,7 @@ async function refreshStarterPriority(subject) {
     if (!el || !text) return;
     el.classList.add('hidden');
     try {
-        const res = await apiFetch('/api/exams/priorities');
-        if (!res.ok) return;
-        const items = (await res.json()).items || [];
+        const items = (await apiGetJson('/api/exams/priorities', { ttl: 30000 })).items || [];
         if (items.length < 2 || items[0].subject === subject) return;
         const top = items[0];
         starterPrioritySubject = top.subject;
@@ -11503,15 +12861,13 @@ window.switchToPrioritySubject = function() {
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
 
-const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузи учебник, конспект или лекцию — '
+const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузите учебник, конспект или лекцию — '
     + 'разложу материал на темы, уроки и карточки и составлю план по дням. Потом можно добавить билеты.';
 
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
 async function starterDeckState(subject) {
     try {
-        const res = await apiFetch(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`);
-        if (!res.ok) return null;
-        const d = await res.json();
+        const d = await apiGetJson(`/api/stats/dashboard?subject=${encodeURIComponent(subject)}`, { ttl: 10000 });
         return { total: d.total_cards || 0, newToday: d.new_remaining_today || 0 };
     } catch (_) { return null; }
 }
@@ -11594,7 +12950,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         }
         // Приветствие — только когда список точно загружен и пуст: при сбое сети старому пользователю его не показываем
         if (attempt < 3) setTimeout(() => refreshPathRunButton(attempt + 1), 700);
-        else renderStarter({ say: 'Выбери предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
+        else renderStarter({ say: 'Выберите предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
         return;
     }
     try {
@@ -11602,9 +12958,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         renderStarterExam(exam);
         refreshStarterPriority(subject);
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
-        const res = await apiFetch(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`);
-        if (!res.ok) return;
-        const step = await res.json();
+        const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };
         if (scope === 'exam' && step.type === 'done') {
             const ex = examDoneView(step);
@@ -11616,7 +12970,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
             if (deck && !deck.total) {
                 starterPreview = { subject, step, scope, at: Date.now(), action: 'upload' };
                 renderStarter({
-                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавь учебник, конспект или лекцию — разложу на темы и карточки.`,
+                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавьте учебник, конспект или лекцию — разложу на темы и карточки.`,
                     emo: 'talk', goLabel: 'Добавить материал'
                 });
                 return;
@@ -11684,9 +13038,9 @@ const DAY_RHYTHMS_BY_MOOD = {
     hard: [{ every: 44, count: 3, kind: 'sprinkle' }]
 };
 const DAY_LINES = {
-    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь тобой — правда.', 'Чисто сработано. Память скажет спасибо.'],
+    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь вами — правда.', 'Чисто сработано. Память скажет спасибо.'],
     good: ['Хороший день. Что шаталось — завтра повторим.', 'Шаг за шагом — так и учатся. Мур.', 'Норма закрыта. Теперь можно отдыхать с чистой совестью.'],
-    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — ты здесь и не бросаешь.']
+    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — вы здесь и не бросаете.']
 };
 
 // Настроение по итогам дня: точность важнее числа карточек, но по трём ответам выводов не делаем
@@ -11702,7 +13056,7 @@ function daySayText(mood, t) {
     const pool = DAY_LINES[mood] || DAY_LINES.good;
     let line = pool[Math.floor(Math.random() * pool.length)];
     const streak = t.streak || 0;
-    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломай цепочку.`;
+    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломайте цепочку.`;
     return line;
 }
 
@@ -12075,7 +13429,7 @@ async function previewOpenQuestions() {
 
 window.importOpenQuestions = async function() {
     const btn = document.getElementById('oq-import-btn');
-    const subject = (document.getElementById('oq-subject')?.value || '').trim().toLowerCase();
+    const subject = window.normalizeSubjectName(document.getElementById('oq-subject')?.value);
     const title = (document.getElementById('oq-title')?.value || '').trim() || 'Вопросы';
     const text = (document.getElementById('oq-text')?.value || '').trim();
     if (!subject || !text) return;
@@ -12177,7 +13531,7 @@ function renderOpenAsk(panel, card) {
             result = await res.json();
         } catch (e) {
             // Нет связи: эталон уже в карточке, поэтому не блокируем занятие — разбор вручную, оценка своя
-            result = { graded: false, offline: true, reference: card.translation || '', points: [], suggested_rating: 1 };
+            result = { graded: false, offline: true, reference: window.stripBlurMarkup(card.translation || ''), points: [], suggested_rating: 1 };
         }
         renderOpenResult(panel, card, textarea.value, result, skip);
     };
@@ -12286,6 +13640,23 @@ function examPlural(n, one, few, many) {
     return typeof pathRunPlural === 'function' ? pathRunPlural(n, one, few, many) : many;
 }
 
+// «Билет» для плана по книге и «вопрос» для плана из вопросов с ответами (data.by_questions). form: one | gen | many | pl;
+// с заглавной буквы (One, Gen, Many, Pl) слово тоже с заглавной.
+const EXAM_WORDS = {
+    ticket:   { one: 'билет',  gen: 'билета',  many: 'билетов',  pl: 'билеты' },
+    question: { one: 'вопрос', gen: 'вопроса', many: 'вопросов', pl: 'вопросы' }
+};
+function examWord(data, form) {
+    const d = data === undefined ? examUi.data : data;
+    const key = form.toLowerCase();
+    const w = EXAM_WORDS[d && d.by_questions ? 'question' : 'ticket'][key];
+    return key === form ? w : w[0].toUpperCase() + w.slice(1);
+}
+// «5 билетов» / «1 вопрос»
+function examCount(data, n) {
+    return `${n} ${examPlural(n, examWord(data, 'one'), examWord(data, 'gen'), examWord(data, 'many'))}`;
+}
+
 function examActiveSubject() {
     return typeof getActiveDeckSubject === 'function' ? getActiveDeckSubject() : currentSubject;
 }
@@ -12304,7 +13675,7 @@ function setExamButtons(primary, secondary, primaryEnabled = true) {
 }
 
 function showExamSection(name) {
-    ['setup', 'review', 'sim'].forEach(v => {
+    ['setup', 'review', 'sim', 'ticket'].forEach(v => {
         const el = document.getElementById(`exam-${v}`);
         if (el) el.classList.toggle('hidden', v !== name);
     });
@@ -12314,28 +13685,65 @@ function showExamSection(name) {
 window.loadExamOverview = async function(subject) {
     if (!subject || subject === 'all') return { active: false };
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(subject)}`);
-        if (!res.ok) return { active: false };
-        return await res.json();
+        // Короткая память: стартовый экран, окно экзамена и итоги шагов спрашивают одно и то же; при обрыве связи
+        // остаётся последнее известное состояние (а не «экзамена нет»)
+        const data = await apiGetJson(`/api/exam/${encodeURIComponent(subject)}`, { ttl: 20000 });
+        examDeckNote(subject, data);
+        return data;
     } catch (_) {
         return { active: false };
     }
 };
 
+// Что известно о пометках предмета: нужно фильтру «только отмеченные» в карточках и симуляторе
+window.examDeckState = { subject: '', marks: { flash: 0, star: 0 } };
+function examDeckNote(subject, data) {
+    const m = (data && data.marks) || {};
+    window.examDeckState = { subject, marks: { flash: m.flash || 0, star: m.star || 0 } };
+}
+
+const EXAM_MARK_SIGN = { flash: 'изменилось', star: 'важно' };
+
+// Фильтр «только отмеченные»: '', 'flash', 'star' или 'flash,star'. Хранится на телефоне; прежний переключатель «только ⚡» читается как 'flash'
+window.examMarksFilter = function(subject) {
+    let v = '';
+    try {
+        v = localStorage.getItem('dg_marks_filter');
+        if (v === null) v = localStorage.getItem('dg_only_changes') === '1' ? 'flash' : '';
+    } catch (_) {}
+    const st = window.examDeckState || {};
+    if (!v || (subject && st.subject !== subject)) return '';
+    // Если отмеченных нет вовсе, фильтр ничего не покажет: не применяем его
+    return v.split(',').filter(m => EXAM_MARK_SIGN[m] && (st.marks || {})[m] > 0).join(',');
+};
+
+// Прежнее имя: включён ли какой-то фильтр
+window.examOnlyChanges = function(subject) {
+    return !!window.examMarksFilter(subject);
+};
+
+window.examMarksParam = function(subject) {
+    const f = window.examMarksFilter(subject);
+    return f ? `&marks=${encodeURIComponent(f)}` : '';
+};
+
+// Поставить или снять пометку карточки или билета: через очередь с client_id, при обрыве связи уйдёт сама
+window.examSetMark = function(kind, id, mark, on) {
+    return queueRequest(kind === 'ticket' ? `/api/exam/ticket/${id}/mark` : `/api/card/${id}/mark`, { mark, on });
+};
+
 window.openExamModal = async function() {
     const subject = examActiveSubject();
-    if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
-        return;
-    }
-    examUi.subject = subject;
+    // Предмета ещё нет (новый пользователь): окно открывается на настройке, предмет вводится там же
+    examUi.subject = (!subject || subject === 'all') ? '' : subject;
     const modal = document.getElementById('exam-modal');
     if (modal) modal.classList.remove('hidden');
     triggerHaptic('light');
     showExamSection(null);
-    setExamCat('think', 'Секунду, смотрю твои билеты…');
+    if (!examUi.subject) return showExamSetup();
+    setExamCat('think', 'Секунду, смотрю ваши билеты…');
     setExamButtons('…', 'Закрыть', false);
-    renderExam(await loadExamOverview(subject));
+    renderExam(await loadExamOverview(examUi.subject));
 };
 
 window.closeExamModal = function() {
@@ -12371,6 +13779,17 @@ function showExamSetup(error = '') {
         date.min = iso(today);
         if (!date.value) date.value = iso(new Date(today.getTime() + 14 * 86400000));
     }
+    const name = document.getElementById('exam-subject-name');
+    if (name) {
+        name.value = examUi.subject || name.value || '';
+        if (!name._bound) {
+            name._bound = true;
+            name.addEventListener('input', () => {
+                clearTimeout(examUi.previewTimer);
+                examUi.previewTimer = setTimeout(previewExamTickets, 400);
+            });
+        }
+    }
     const text = document.getElementById('exam-text');
     if (text && !text._bound) {
         text._bound = true;
@@ -12380,7 +13799,7 @@ function showExamSetup(error = '') {
         });
     }
     showExamError(error);
-    setExamCat('talk', 'Скинь список билетов и дату экзамена. Я найду каждый билет в твоей книге, соберу ответ из карточек и разложу темы по дням — к экзамену успеешь всё.');
+    setExamCat('talk', 'Пришлите список вопросов или билетов и дату экзамена или зачёта. Если в предмете есть книга, я найду каждый вопрос в ней и соберу ответ из карточек. Если книги нет, пишите вопросы вместе с ответами: план и карточки соберу из них.');
     setExamButtons('Разобрать билеты', 'Отмена', !!(text && text.value.trim()));
 }
 
@@ -12391,30 +13810,45 @@ function showExamError(message) {
     el.classList.toggle('hidden', !message);
 }
 
+// Предмет из поля ввода (или текущий); пусто — не выбран
+function examSubjectValue() {
+    const el = document.getElementById('exam-subject-name');
+    const v = el ? window.normalizeSubjectName(el.value) : '';
+    return v || examUi.subject || '';
+}
+
 async function previewExamTickets() {
     const text = document.getElementById('exam-text');
     const out = document.getElementById('exam-count');
     const value = text ? text.value.trim() : '';
-    setExamButtons('Разобрать билеты', 'Отмена', !!value);
+    const subject = examSubjectValue();
+    setExamButtons('Разобрать билеты', 'Отмена', !!value && !!subject);
     if (!out || !value) return;
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/preview`, {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(subject || 'new')}/preview`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: value })
         });
         if (!res.ok) return;
         const p = await res.json();
-        out.textContent = p.count
-            ? `Вижу ${p.count} ${examPlural(p.count, 'билет', 'билета', 'билетов')}${p.with_answers ? `, у ${p.with_answers} есть твой эталон` : ''}.`
-            : 'Пока не вижу ни одного билета. Пиши по билету на строку.';
-        setExamButtons('Разобрать билеты', 'Отмена', p.count > 0);
+        let note = p.count
+            ? `Вижу ${p.count} ${examPlural(p.count, 'вопрос', 'вопроса', 'вопросов')}${p.with_answers ? `, у ${p.with_answers} есть ваш ответ` : ''}.`
+            : 'Пока не вижу ни одного вопроса. Пишите по вопросу на строку или вопрос и ответ под ним.';
+        if (p.count && p.needs_book) note += ' Книги в этом предмете нет, а ответов под вопросами нет: загрузите конспект или учебник либо впишите ответы под вопросами.';
+        else if (p.count && p.without_book) note += ' Книга не нужна: план и карточки соберу из ваших ответов.';
+        else if (p.count && !p.with_answers) note += ' Ответы соберу из книги предмета.';
+        out.textContent = note;
+        setExamButtons('Разобрать билеты', 'Отмена', p.count > 0 && !p.needs_book && !!subject);
     } catch (_) { /* подсчёт не критичен */ }
 }
 
 async function submitExamPlan() {
     const date = document.getElementById('exam-date');
     const text = document.getElementById('exam-text');
-    if (!date || !date.value) return showExamError('Укажи дату экзамена.');
-    if (!text || !text.value.trim()) return showExamError('Вставь список билетов.');
+    const subject = examSubjectValue();
+    if (!subject || subject === 'all') return showExamError('Укажите предмет.');
+    examUi.subject = subject;
+    if (!date || !date.value) return showExamError('Укажите дату экзамена или зачёта.');
+    if (!text || !text.value.trim()) return showExamError('Вставьте список вопросов или билетов.');
     setExamButtons('Отправляю…', 'Отмена', false);
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}`, {
@@ -12428,11 +13862,25 @@ async function submitExamPlan() {
         }
         triggerHaptic('success');
         text.value = '';
+        await examSwitchToSubject(examUi.subject);
         renderExam(await loadExamOverview(examUi.subject));
     } catch (_) {
         setExamButtons('Разобрать билеты', 'Отмена', true);
-        showExamError('Нет связи с сервером. Попробуй ещё раз.');
+        showExamError('Нет связи с сервером. Попробуйте ещё раз.');
     }
+}
+
+// Новый предмет появляется в списке и становится текущим
+async function examSwitchToSubject(subject) {
+    if (subject === currentSubject) return;
+    try {
+        if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        const sel = document.getElementById('subject-selector');
+        if (sel && [...sel.options].some(o => o.value === subject)) {
+            sel.value = subject;
+            if (sel.onchange) sel.onchange({ target: sel });
+        }
+    } catch (_) { /* предмет всё равно создан: его видно в списке после обновления */ }
 }
 
 // --- Разбор идёт в фоне ---
@@ -12440,7 +13888,7 @@ function showExamWait(data) {
     examUi.view = 'wait';
     showExamSection(null);
     const n = (data.tickets && data.tickets.total) || 0;
-    setExamCat('think', `Читаю ${n} ${examPlural(n, 'билет', 'билета', 'билетов')} и ищу их в твоей книге. Обычно это меньше минуты — можно закрыть окно, я доделаю сам.`);
+    setExamCat('think', `Читаю ${n} ${examPlural(n, 'билет', 'билета', 'билетов')} и ищу их в вашей книге. Обычно это меньше минуты — можно закрыть окно, я доделаю сам.`);
     setExamButtons('Разбираю…', 'Закрыть', false);
     examUi.pollTimer = setTimeout(async () => {
         if (!examModalOpen()) return;
@@ -12474,6 +13922,11 @@ const EXAM_TICKET_STATE = {
     postponed: { icon: 'pause_circle', cls: 'exam-st-postponed', label: 'отложен' }
 };
 
+// Подпись состояния: у вопросов без ответа нет «книги», им нужен ответ
+function examStateLabel(st, data) {
+    return st === EXAM_TICKET_STATE.missing && data && data.by_questions ? 'без ответа' : st.label;
+}
+
 function ticketState(t) {
     if (t.status === 'postponed') return 'postponed';
     if (t.status === 'missing') return 'missing';
@@ -12492,24 +13945,35 @@ function showExamReview(data) {
     set('exam-stat-days', d < 0 ? '—' : d);
     set('exam-stat-ready', `${t.strong || 0}/${t.ok || 0}`);
     set('exam-stat-today', data.today ? `${data.today.lessons}/${data.today.quota}` : '—');
+    const newDate = document.getElementById('exam-new-date');
+    if (newDate) newDate.value = data.exam_date;
     const fill = document.getElementById('exam-progress-fill');
     if (fill) fill.style.width = data.nodes && data.nodes.required ? `${Math.round(100 * data.nodes.done / data.nodes.required)}%` : '0%';
 
     let say;
     if (data.phase === 'past') {
-        say = 'Экзамен уже прошёл. Как всё прошло? Режим можно выключить — отвеченные билеты останутся в повторениях.';
+        say = `Экзамен уже прошёл. Как всё прошло? Режим можно выключить — отвеченные ${examWord(data, 'pl')} останутся в повторениях.`;
+    } else if (t.missing && data.by_questions) {
+        say = `К ${t.missing} ${examPlural(t.missing, 'вопросу', 'вопросам', 'вопросам')} нет ответа — впишите его или пропустите: выдумывать ответ я не буду.`;
     } else if (t.missing) {
-        say = `Нашёл в книге ${t.ok} из ${t.total}. Для ${t.missing} ${examPlural(t.missing, 'билета', 'билетов', 'билетов')} материала в книге нет — впиши свой эталон или пропусти, выдумывать ответ я не буду.`;
+        say = `Нашёл в книге ${t.ok} из ${t.total}. Для ${t.missing} ${examPlural(t.missing, 'билета', 'билетов', 'билетов')} материала в книге нет — впишите свой эталон или пропустите, выдумывать ответ я не буду.`;
     } else {
         const q = data.today ? data.today.quota : 0;
-        const pace = q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, ` : 'Все нужные темы пройдены, ';
+        const dk = data.deck || {};
+        // Есть план по дням: называем только билеты сегодняшнего дня, норму «тем в день» не добавляем (два числа расходились бы)
+        const hasDay = !!(dk.today_tickets && dk.today_tickets.length);
+        const lead = hasDay ? 'После' : (q ? `План: ${q} ${examPlural(q, 'тема', 'темы', 'тем')} в день, после` : 'Все нужные темы пройдены, после');
+        const today = hasDay ? ` Сегодня ${examWord(data, 'pl')} ${examRanges(dk.today_tickets)} (день ${dk.day} из ${dk.days}).` : '';
         say = data.phase === 'drill'
-            ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем билеты, начиная с самых шатких.`
-            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${pace}после каждой темы — её билет письменно, последние 2 дня — прогон всех билетов.`;
+            ? `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')} — время прогона: гоняем ${examWord(data, 'pl')}, начиная с самых шатких.`
+            : `До экзамена ${d} ${examPlural(d, 'день', 'дня', 'дней')}. ${lead} каждой темы — её ${examWord(data, 'one')} письменно, последние 2 дня — прогон всех ${examWord(data, 'many')}.${today}`;
     }
     setExamCat(t.missing ? 'think' : 'happy', say);
+    applyExamLabels(data);
 
     renderExamReadiness(data);
+    renderExamDeck(data);
+    renderExamMarks(data);
     renderExamEmergency(data);
     const simBtn = document.getElementById('exam-sim-btn');
     if (simBtn) simBtn.classList.toggle('hidden', data.phase === 'past' || !(data.tickets && data.tickets.ok));
@@ -12517,6 +13981,249 @@ function showExamReview(data) {
     renderExamList(data.items || []);
     setExamButtons(data.phase === 'past' ? 'Закрыть' : 'Начать подготовку', 'Выключить режим', true);
 }
+
+// Подписи плана, которые лежат в разметке: «билеты» или «вопросы», «нет в книге» или «без ответа»
+function applyExamLabels(data) {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const q = !!data.by_questions;
+    set('exam-stat-ready-label', `${examWord(data, 'many')} закреплено`);
+    set('exam-add-summary', `Добавить ${examWord(data, 'pl')} или сменить дату`);
+    set('exam-add-btn', `Добавить ${examWord(data, 'pl')}`);
+    const area = document.getElementById('exam-add-text');
+    if (area) area.placeholder = q ? 'Новые вопросы с ответами: вопрос, под ним ответ; вопросы разделяйте пустой строкой' : 'Новые билеты — по одному на строку';
+    set('exam-sim-btn', `Симулятор: вытянуть ${examWord(data, 'one')}`);
+    set('exam-list-title', `Все ${examWord(data, 'pl')}`);
+    set('exam-missing-title', q ? 'Без ответа' : 'Нет в книге');
+    set('exam-missing-note', q ? 'К этим вопросам нет ответа. Впишите его под вопросом: тезисы и карточки появятся сразу. Или пропустите вопрос.'
+        : 'Загрузите ещё один материал, где это есть, — недостающие билеты я найду заново. Или проверьте после загрузки вручную.');
+    const re = document.getElementById('exam-rematch-btn');
+    if (re) re.classList.toggle('hidden', q);
+}
+
+// --- Готовая колода: план на сегодня, «только отмеченные», что изменилось ---
+function examRanges(nums) {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const parts = [];
+    for (let i = 0; i < sorted.length; i++) {
+        let j = i;
+        while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+        parts.push(j - i >= 1 ? `${sorted[i]}–${sorted[j]}` : String(sorted[i]));
+        i = j;
+    }
+    return parts.join(', ');
+}
+window.examRanges = examRanges;
+
+// Фильтр «Только отмеченные»: один выбор на карточки, симулятор и список билетов
+function renderExamMarks(data) {
+    const seg = document.getElementById('exam-marks-filter');
+    const m = data.marks || {};
+    if (seg) {
+        const cur = window.examMarksFilter(examUi.subject) || '';
+        seg.querySelectorAll('button[data-value]').forEach(b => {
+            const v = b.dataset.value;
+            const need = v ? v.split(',') : [];
+            b.disabled = need.some(k => !(m[k] > 0));
+            b.classList.toggle('is-on', v === cur);
+            b.setAttribute('aria-pressed', v === cur ? 'true' : 'false');
+        });
+    }
+    const note = document.getElementById('exam-flash-note');
+    if (note) {
+        const r = (data.readiness || {}).marks || {};
+        const parts = ['flash', 'star'].filter(k => m[k] > 0)
+            .map(k => `${EXAM_MARK_SIGN[k][0].toUpperCase() + EXAM_MARK_SIGN[k].slice(1)}: ${examCount(data, m[k])}, готовность ${r[k] || 0}%`);
+        note.textContent = parts.length
+            ? `${parts.join('; ')}. Фильтр действует на карточки, симулятор и список ${examWord(data, 'many')}.`
+            : `Отмечайте ${examWord(data, 'pl')} и карточки значками «изменилось» и «важно». Потом можно заниматься только отмеченным.`;
+    }
+}
+
+function renderExamDeck(data) {
+    const deck = data.deck;
+    const planBox = document.getElementById('exam-deck');
+    const flashBox = document.getElementById('exam-flash');
+    if (planBox) planBox.classList.toggle('hidden', !deck || data.phase === 'past' || !((deck.today_tickets || []).length || deck.todo));
+    if (flashBox) flashBox.classList.remove('hidden');
+    const changesWrap = document.getElementById('exam-changes-wrap');
+    if (changesWrap) changesWrap.classList.toggle('hidden', !(deck && (deck.changes || []).length));
+    if (!deck) return;
+    const byN = new Map((data.items || []).map(i => [i.n, i]));
+
+    const day = document.getElementById('exam-deck-day');
+    if (day) day.textContent = deck.day && deck.days ? `день ${deck.day} из ${deck.days}` : '';
+    const todo = document.getElementById('exam-deck-todo');
+    if (todo) todo.textContent = deck.todo || '';
+    const chips = document.getElementById('exam-deck-today');
+    if (chips) {
+        chips.replaceChildren();
+        (deck.today_tickets || []).forEach(n => {
+            const item = byN.get(n);
+            if (!item) return;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'exam-chip' + ((item.marks || []).length ? ' flash' : '');
+            b.innerHTML = `${n}${examMarkSigns(item)}`;
+            b.setAttribute('aria-label', `${examWord(data, 'One')} ${n}`);
+            b.onclick = () => examOpenTicket(item.id);
+            chips.appendChild(b);
+        });
+    }
+
+    const box = document.getElementById('exam-changes');
+    if (box) {
+        box.replaceChildren();
+        const ticketsBy = new Map();
+        (data.items || []).forEach(i => (i.changes || []).forEach(id => {
+            if (!ticketsBy.has(id)) ticketsBy.set(id, []);
+            ticketsBy.get(id).push(i.n);
+        }));
+        (deck.changes || []).forEach(ch => {
+            const el = document.createElement('div');
+            el.className = 'exam-change';
+            const title = document.createElement('b');
+            title.append(markPillEl('flash'), ' ' + ch.what);
+            const before = document.createElement('div');
+            before.className = 'before';
+            before.textContent = 'Раньше: ' + ch.before;
+            const now = document.createElement('div');
+            now.textContent = 'Теперь: ' + ch.now;
+            el.append(title, before, now);
+            const ns = ticketsBy.get(ch.id);
+            if (ns && ns.length) {
+                const t = document.createElement('div');
+                t.className = 'exam-note';
+                t.textContent = `${examWord(data, 'Pl')}: ${examRanges(ns)}`;
+                el.appendChild(t);
+            }
+            box.appendChild(el);
+        });
+    }
+}
+
+function examMarkSigns(item) {
+    return ((item && item.marks) || []).map(k => markPillHTML(k)).join('');
+}
+
+window.examSetMarksFilter = function(value) {
+    try { localStorage.setItem('dg_marks_filter', value || ''); } catch (_) {}
+    triggerHaptic('light');
+    if (examUi.data) {
+        renderExamMarks(examUi.data);
+        renderExamList(examUi.data.items || []);
+        if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
+    }
+};
+
+// --- Билет по пунктам ---
+async function examOpenTicket(id) {
+    let d;
+    try {
+        d = await apiGetJson(`/api/exam/ticket/${id}`, { ttl: 60000 });
+    } catch (_) {
+        alert(`Нет связи: ${examWord(examUi.data, 'one')} откроется, когда сеть вернётся.`);
+        return;
+    }
+    examUi.view = 'ticket';
+    showExamSection('ticket');
+    document.getElementById('exam-ticket-title').textContent = `${examWord(examUi.data, 'One')} ${d.n}. ${d.question}`;
+    document.getElementById('exam-ticket-nodes').textContent = d.nodes && d.nodes.length ? `Тема: ${d.nodes.join(', ')}` : '';
+    const ol = document.getElementById('exam-ticket-points');
+    ol.replaceChildren();
+    (d.points || []).forEach(p => {
+        const li = document.createElement('li');
+        li.textContent = p.text;
+        ol.appendChild(li);
+    });
+    const box = document.getElementById('exam-ticket-changes');
+    box.replaceChildren();
+    (d.changes || []).forEach(ch => {
+        const el = document.createElement('div');
+        el.className = 'exam-change';
+        const title = document.createElement('b');
+        title.append(markPillEl('flash'), ' ' + ch.what);
+        const before = document.createElement('div');
+        before.className = 'before';
+        before.textContent = 'Раньше: ' + ch.before;
+        const now = document.createElement('div');
+        now.textContent = 'Теперь: ' + ch.now;
+        el.append(title, before, now);
+        box.appendChild(el);
+    });
+    if (!(d.points || []).length) {
+        const li = document.createElement('li');
+        li.textContent = d.reference || (examUi.data && examUi.data.by_questions ? 'Тезисов пока нет: впишите ответ на этот вопрос в разделе «Без ответа».' : 'Тезисов пока нет: для этого билета нужен эталон (впишите его в списке билетов).');
+        ol.appendChild(li);
+    }
+    renderExamTicketMarks(d);
+    setExamCat(d.flash ? 'think' : 'talk', d.flash
+        ? `В этом ${examUi.data && examUi.data.by_questions ? 'вопросе' : 'билете'} есть изменения: скажите на ответе, что раньше было иначе.`
+        : `Ответ по пунктам: назовите каждый пункт своими словами. Отметьте ${examWord(examUi.data, 'one')}, если к нему стоит вернуться.`);
+    setExamButtons('К плану', null, true);
+}
+window.examOpenTicket = examOpenTicket;
+
+function renderExamTicketMarks(d) {
+    const box = document.getElementById('exam-ticket-marks');
+    if (!box) return;
+    box.replaceChildren();
+    ['flash', 'star'].forEach(k => {
+        const has = (d.marks || []).includes(k);
+        const b = markPillEl(k, { tag: 'button', label: true, on: has });
+        b.onclick = () => {
+            const on = !(d.marks || []).includes(k);
+            d.marks = on ? [...(d.marks || []), k] : (d.marks || []).filter(x => x !== k);
+            if (examUi.data) {
+                const item = (examUi.data.items || []).find(i => i.id === d.id);
+                if (item) item.marks = [...d.marks];
+            }
+            triggerHaptic('light');
+            renderExamTicketMarks(d);
+            window.examSetMark('ticket', d.id, k, on);
+        };
+        box.appendChild(b);
+    });
+}
+
+// --- Добавить билеты и сменить дату экзамена ---
+window.examAddTickets = async function() {
+    const area = document.getElementById('exam-add-text');
+    const note = document.getElementById('exam-add-note');
+    const text = area ? area.value.trim() : '';
+    if (!text) return;
+    try {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/tickets`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) { if (note) note.textContent = body.detail || 'Не получилось добавить.'; return; }
+        area.value = '';
+        const byQ = !!(examUi.data && examUi.data.by_questions);
+        if (note) note.textContent = body.added ? (byQ ? `Добавлено вопросов: ${body.added}. План по дням пересобран.` : `Добавлено билетов: ${body.added}. Разбираю их, план по дням пересоберётся.`) : `Все эти ${examWord(examUi.data, 'pl')} уже есть в списке.`;
+        if (byQ) { renderExam(await loadExamOverview(examUi.subject)); return; }
+        const reload = async () => { if (examModalOpen() && examUi.view === 'review') renderExam(await loadExamOverview(examUi.subject)); };
+        setTimeout(reload, 5000);
+        setTimeout(reload, 15000);
+    } catch (_) {
+        if (note) note.textContent = 'Нет связи с сервером. Попробуйте ещё раз.';
+    }
+};
+
+window.examChangeDate = async function() {
+    const input = document.getElementById('exam-new-date');
+    const note = document.getElementById('exam-add-note');
+    if (!input || !input.value) return;
+    try {
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/date`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ exam_date: input.value })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) { if (note) note.textContent = body.detail || 'Не получилось сменить дату.'; return; }
+        renderExam(await loadExamOverview(examUi.subject));
+    } catch (_) {
+        if (note) note.textContent = 'Нет связи с сервером. Попробуйте ещё раз.';
+    }
+};
 
 // --- Готовность и прогноз ---
 function renderExamReadiness(data) {
@@ -12530,11 +14237,11 @@ function renderExamReadiness(data) {
     if (num) num.textContent = `${r.percent}%`;
     if (!note) return;
     if (data.phase === 'drill') {
-        note.textContent = 'Идёт прогон билетов: закрепляй самые шаткие, новые темы уже не успеть.';
+        note.textContent = `Идёт прогон ${examWord(data, 'many')}: закрепляйте самые шаткие, новые темы уже не успеть.`;
     } else if (r.will_make_it) {
-        note.textContent = `При нынешнем темпе успеешь пройти все нужные темы: все ${r.tickets_total} ${examPlural(r.tickets_total, 'билет', 'билета', 'билетов')} будут закрыты до прогона.`;
+        note.textContent = `При нынешнем темпе успеете пройти все нужные темы: все ${examCount(data, r.tickets_total)} будут закрыты до прогона.`;
     } else {
-        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеешь закрыть ${r.tickets_closable} из ${r.tickets_total} ${examPlural(r.tickets_total, 'билета', 'билетов', 'билетов')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
+        note.textContent = `При нынешнем темпе (${r.pace} тем в день) успеете закрыть ${r.tickets_closable} из ${r.tickets_total} ${examWord(data, 'many')}. Чтобы успеть всё, нужно ${r.needed_pace} тем в день.`;
     }
 }
 
@@ -12552,21 +14259,21 @@ function renderExamEmergency(data) {
     const left = data.nodes ? data.nodes.required - data.nodes.done : 0;
     if (text) {
         text.textContent = e.needed && e.postpone > 0
-            ? `Новых тем ${left}, а до прогона успеть можно около ${e.capacity}. Предлагаю отложить ${e.postpone} ${examPlural(e.postpone, 'билет', 'билета', 'билетов')}: остальные закрываются заметно меньшим числом тем.`
-            : `Отложено билетов: ${e.postponed_now}. Они вне плана и вне расчёта готовности; вернуть можно в любой момент.`;
+            ? `Новых тем ${left}, а до прогона успеть можно около ${e.capacity}. Предлагаю отложить ${examCount(data, e.postpone)}: остальные закрываются заметно меньшим числом тем.`
+            : `Отложено ${examWord(data, 'many')}: ${e.postponed_now}. Они вне плана и вне расчёта готовности; вернуть можно в любой момент.`;
     }
     if (apply) apply.classList.toggle('hidden', !(e.needed && e.postpone > 0));
     if (undo) undo.classList.toggle('hidden', !(e.postponed_now > 0));
 }
 
 window.examEmergency = async function(action) {
-    if (action === 'apply' && !confirm('Отложить часть билетов? Их можно вернуть позже, отвеченные остаются в повторениях.')) return;
+    if (action === 'apply' && !confirm(`Отложить часть ${examWord(examUi.data, 'many')}? Их можно вернуть позже, отвеченные остаются в повторениях.`)) return;
     try {
         const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/emergency/${action}`, { method: 'POST' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         triggerHaptic('medium');
     } catch (_) {
-        alert('Не получилось. Проверь связь и попробуй ещё раз.');
+        alert('Не получилось. Проверьте связь и попробуйте ещё раз.');
         return;
     }
     renderExam(await loadExamOverview(examUi.subject));
@@ -12610,7 +14317,7 @@ window.examLoadFile = async function(event) {
         if (!res.ok) return showExamError(body.detail || 'Не получилось прочитать файл.');
         appendExamText(body.text);
     } catch (_) {
-        showExamError('Нет связи с сервером. Попробуй ещё раз.');
+        showExamError('Нет связи с сервером. Попробуйте ещё раз.');
     }
 };
 
@@ -12622,7 +14329,7 @@ window.examLoadPhoto = async function(event) {
     const note = document.getElementById('exam-count');
     try {
         const text = await window.ocrImagesToText(files, msg => { if (note) note.textContent = msg; });
-        if (!text.trim()) return showExamError('На фото не нашёлся читаемый текст. Сфотографируй список прямо и при хорошем свете.');
+        if (!text.trim()) return showExamError('На фото не нашёлся читаемый текст. Сфотографируйте список прямо и при хорошем свете.');
         appendExamText(text);
     } catch (e) {
         showExamError(`Не получилось распознать фото: ${e.message}`);
@@ -12645,12 +14352,12 @@ window.examSimStart = async function() {
     clearInterval(examSim.timer);
     let draw;
     try {
-        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}`);
+        const res = await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/simulator/draw?exclude=${examSim.seen.join(',')}${window.examMarksParam(examUi.subject)}`);
         const body = await res.json().catch(() => ({}));
-        if (!res.ok) { alert(body.detail || 'Билет не вытянулся.'); return; }
+        if (!res.ok) { alert(body.detail || `Не вытянулся ${examWord(examUi.data, 'one')}.`); return; }
         draw = body;
     } catch (_) {
-        alert('Нет связи с сервером.');
+        alert('Нет сети. Симулятор откроется, когда связь вернётся.');
         return;
     }
     examUi.view = 'sim';
@@ -12661,14 +14368,14 @@ window.examSimStart = async function() {
     examSim.seen.push(draw.ticket_id);
     if (examSim.seen.length >= draw.pool) examSim.seen = [draw.ticket_id];
     examSim.deadline = Date.now() + draw.seconds * 1000;
-    document.getElementById('exam-sim-question').textContent = `Билет ${draw.n}. ${draw.question}`;
+    document.getElementById('exam-sim-question').textContent = `${examWord(examUi.data, 'One')} ${draw.n}. ${draw.question}`;
     const area = document.getElementById('exam-sim-answer');
     area.value = '';
     area.disabled = false;
     document.getElementById('exam-sim-result').classList.add('hidden');
     examSimTick();
     examSim.timer = setInterval(examSimTick, 1000);
-    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на билет. Пиши ответ своими словами, потом я сверю его с тезисами из твоей книги.`);
+    setExamCat('think', `Как на экзамене: ${Math.round(draw.seconds / 60)} минут на ${examWord(examUi.data, 'one')}. Пишите ответ своими словами, потом я сверю его с тезисами ${examUi.data && examUi.data.by_questions ? 'из вашего ответа' : 'из вашей книги'}.`);
     setExamButtons('Сдать ответ', 'Закончить', true);
 };
 
@@ -12686,7 +14393,7 @@ async function examSimSubmit() {
         area.disabled = true;
         renderExamSimResult(r);
         triggerHaptic(r.percent >= 70 ? 'success' : 'light');
-        setExamButtons('Ещё билет', 'Закончить', true);
+        setExamButtons(`Ещё ${examWord(examUi.data, 'one')}`, 'Закончить', true);
     } catch (e) {
         setExamButtons('Сдать ответ', 'Закончить', true);
         alert(`Не получилось проверить: ${e.message}`);
@@ -12698,7 +14405,7 @@ function renderExamSimResult(r) {
     box.replaceChildren();
     const head = document.createElement('p');
     head.className = 'text-sm font-bold';
-    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : 'У этого билета нет тезисов для проверки, сравни ответ с эталоном сам.';
+    head.textContent = r.graded ? `Совпало с эталоном на ${r.percent}%: названо ${r.matched} из ${r.total} тезисов.` : `У этого ${examUi.data && examUi.data.by_questions ? 'вопроса' : 'билета'} нет тезисов для проверки, сравните ответ с эталоном сами.`;
     box.appendChild(head);
     const block = (title, items, cls) => {
         if (!items || !items.length) return;
@@ -12849,22 +14556,37 @@ function renderExamList(items) {
     const list = document.getElementById('exam-list');
     if (!list) return;
     list.replaceChildren();
-    items.forEach(item => {
+    const only = window.examMarksFilter(examUi.subject).split(',').filter(Boolean);
+    items.filter(item => !only.length || only.some(k => (item.marks || []).includes(k))).forEach(item => {
         const st = EXAM_TICKET_STATE[ticketState(item)];
         const li = document.createElement('li');
-        li.className = 'exam-item';
+        li.className = 'exam-item' + (item.today ? ' today' : '');
+        li.tabIndex = 0;
+        li.setAttribute('role', 'button');
+        li.onclick = () => examOpenTicket(item.id);
+        li.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); examOpenTicket(item.id); } };
         const icon = document.createElement('span');
         icon.className = `material-symbols-outlined exam-item-icon ${st.cls}`;
         icon.textContent = st.icon;
-        icon.title = st.label;
+        icon.title = examStateLabel(st, examUi.data);
         const body = document.createElement('div');
         body.className = 'exam-item-body';
         const q = document.createElement('span');
         q.className = 'exam-item-q';
         q.textContent = `${item.n}. ${item.question}`;
+        (item.marks || []).forEach(k => {
+            q.append(' ', markPillEl(k));
+        });
+        if (item.status === 'pending') {
+            const wait = document.createElement('span');
+            wait.className = 'exam-note';
+            wait.textContent = ' · разбираю';
+            q.appendChild(wait);
+        }
         const meta = document.createElement('span');
         meta.className = 'exam-item-meta';
-        meta.textContent = item.nodes && item.nodes.length ? `${st.label} · ${item.nodes.join(', ')}` : st.label;
+        const stLabel = examStateLabel(st, examUi.data);
+        meta.textContent = item.nodes && item.nodes.length ? `${stLabel} · ${item.nodes.join(', ')}` : stLabel;
         body.append(q, meta);
         li.append(icon, body);
         list.appendChild(li);
@@ -12873,6 +14595,7 @@ function renderExamList(items) {
 
 // --- Кнопки ---
 window.examPrimary = function() {
+    if (examUi.view === 'ticket') return examBackToReview();
     if (examUi.view === 'sim') return examSim.submitted ? window.examSimStart() : examSimSubmit();
     if (examUi.view === 'setup') return submitExamPlan();
     if (examUi.view === 'failed') return retryExamPlan();
@@ -12884,11 +14607,16 @@ window.examPrimary = function() {
     }
 };
 
+function examBackToReview() {
+    if (examUi.data) renderExam(examUi.data);
+    else loadExamOverview(examUi.subject).then(renderExam);
+}
+
 window.examSecondary = async function() {
     if (examUi.view === 'sim') return examSimClose();
     if (examUi.view === 'failed') return showExamSetup();
     if (examUi.view === 'review') {
-        if (!confirm('Выключить режим экзамена? Отвеченные билеты останутся в повторениях.')) return;
+        if (!confirm(`Выключить режим экзамена? Отвеченные ${examWord(examUi.data, 'pl')} останутся в повторениях.`)) return;
         try {
             await apiFetch(`/api/exam/${encodeURIComponent(examUi.subject)}/off`, { method: 'POST' });
         } catch (_) { /* закроем всё равно */ }
@@ -12896,3 +14624,222 @@ window.examSecondary = async function() {
     }
     closeExamModal();
 };
+// ============================================================================
+// ГОТОВЫЕ КОЛОДЫ: список колод из data/decks/ и загрузка себе (темы, уроки, карточки, билеты) — без ИИ.
+// ============================================================================
+
+function deckCount(n, one, few, many) {
+    const m10 = n % 10, m100 = n % 100;
+    const w = m10 === 1 && m100 !== 11 ? one : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many);
+    return `${n} ${w}`;
+}
+const deckTopics = n => deckCount(n, 'тема', 'темы', 'тем');
+const deckCards = n => deckCount(n, 'карточка', 'карточки', 'карточек');
+const deckTickets = n => deckCount(n, 'билет', 'билета', 'билетов');
+
+function readyDeckDefaultDate(days) {
+    const d = new Date();
+    d.setDate(d.getDate() + (Number(days) || 7));
+    return d.toISOString().slice(0, 10);
+}
+
+window.loadReadyDecks = async function() {
+    const block = document.getElementById('ready-decks-block');
+    const list = document.getElementById('ready-decks-list');
+    if (!block || !list) return;
+    try {
+        const res = await apiFetch('/api/decks');
+        if (!res.ok) return;
+        const decks = (await res.json()).decks || [];
+        list.innerHTML = '';
+        decks.forEach(d => list.appendChild(renderReadyDeck(d)));
+    } catch (_) {}
+    block.classList.remove('hidden');    // загрузка своей колоды доступна и без готовых
+    renderDeckUpload();
+};
+
+// ---------------------------------------------------------------------------
+// Своя колода: JSON, Anki (.apkg), текст (.txt/.tsv/.csv). Сначала предпросмотр, потом загрузка.
+// ---------------------------------------------------------------------------
+const DECK_BTN_CLASS = 'flex-1 flex items-center justify-center gap-2 border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 text-[11px] font-mono font-bold uppercase tracking-wide text-primary hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors';
+
+function renderDeckUpload() {
+    const box = document.getElementById('deck-upload-box');
+    if (!box || box.dataset.ready) return;
+    box.dataset.ready = '1';
+    const input = oqEl('input', { type: 'file', accept: '.json,.apkg,.txt,.tsv,.csv', class: 'hidden' });
+    const pick = oqEl('button', { type: 'button', class: DECK_BTN_CLASS, text: 'Загрузить свою колоду' });
+    const tpl = oqEl('button', { type: 'button', class: DECK_BTN_CLASS, text: 'Скачать пример' });
+    const preview = oqEl('div', { class: 'flex flex-col gap-2' });
+    pick.addEventListener('click', () => input.click());
+    tpl.addEventListener('click', downloadDeckTemplate);
+    input.addEventListener('change', () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (file) previewDeckFile(file, preview);
+    });
+    box.append(
+        oqEl('p', { class: 'text-[10px] leading-relaxed text-neutral-500',
+            text: 'Своя колода без ИИ: файл JSON, экспорт Anki (.apkg) или текст (.txt, .tsv, .csv: вопрос и ответ через табуляцию).' }),
+        oqEl('div', { class: 'flex gap-2' }, [pick, tpl]), input, preview);
+}
+
+async function downloadDeckTemplate() {
+    try {
+        const res = await apiFetch('/api/decks/template');
+        if (!res.ok) throw new Error('Не удалось получить пример.');
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'data_grinder_deck_template.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+        showToast(e.message || 'Не удалось скачать пример. Проверьте связь.', 'error');
+    }
+}
+
+async function postDeckFile(file, query) {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await apiFetch(`/api/decks/upload?${query}`, { method: 'POST', body: form, signal: AbortSignal.timeout(60000) });
+    return { res, data: await res.json().catch(() => ({})) };
+}
+
+async function previewDeckFile(file, box) {
+    box.innerHTML = '';
+    box.appendChild(oqEl('div', { class: 'text-[10px] text-neutral-500', text: 'Проверяю файл…' }));
+    try {
+        const { res, data } = await postDeckFile(file, 'commit=false');
+        if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось прочитать колоду.'));
+        renderDeckPreview(file, data, box);
+    } catch (e) {
+        box.innerHTML = '';
+        box.appendChild(oqEl('div', { class: 'text-[11px] text-red-500 whitespace-pre-line', text: e.message || 'Не удалось прочитать колоду.' }));
+    }
+}
+
+function renderDeckPreview(file, p, box) {
+    box.innerHTML = '';
+    const lines = [`${p.title}: ${deckTopics(p.topics)}, ${deckCards(p.cards)}`];
+    if (p.cards_with_options < p.cards) lines.push('Без вариантов ответа карточки пойдут в режиме «показать ответ и оценить себя».');
+    if (p.already_imported) lines.push('Эта колода уже загружена: повторная загрузка заменит её, а прогресс по совпадающим карточкам и пройденным урокам сохранится.');
+    box.appendChild(oqEl('div', { class: 'text-[11px] text-neutral-900 dark:text-neutral-100 whitespace-pre-line', text: lines.join('\n') }));
+    (p.first_cards || []).forEach(c => box.appendChild(oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${c.q} → ${c.a}` })));
+    if (p.problems_total) {
+        box.appendChild(oqEl('div', { class: 'text-[10px] text-amber-600 whitespace-pre-line',
+            text: `Пропущено: ${p.problems_total}\n` + p.problems.slice(0, 5).join('\n') }));
+    }
+    let dateInput = null;
+    if (p.tickets > 0) {
+        dateInput = oqEl('input', { type: 'date', value: readyDeckDefaultDate(7), min: new Date().toISOString().slice(0, 10),
+            class: 'bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100',
+            'aria-label': 'Дата экзамена' });
+        box.appendChild(oqEl('label', { class: 'flex items-center gap-2 text-[10px] text-neutral-500' }, [`Экзамен (${p.tickets} билетов)`, dateInput]));
+    }
+    const ok = oqEl('button', { type: 'button', class: DECK_BTN_CLASS, text: p.already_imported ? 'Заменить' : 'Загрузить' });
+    const cancel = oqEl('button', { type: 'button', class: DECK_BTN_CLASS, text: 'Отмена' });
+    cancel.addEventListener('click', () => { box.innerHTML = ''; });
+    ok.addEventListener('click', () => commitDeckFile(file, p, dateInput ? dateInput.value : '', ok, box));
+    box.appendChild(oqEl('div', { class: 'flex gap-2' }, [ok, cancel]));
+}
+
+async function commitDeckFile(file, p, examDate, btn, box) {
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Загружаю…';
+    try {
+        let query = 'commit=true';
+        if (p.already_imported) query += '&replace=true';
+        if (examDate) query += `&exam_date=${encodeURIComponent(examDate)}`;
+        const { res, data } = await postDeckFile(file, query);
+        if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
+        box.innerHTML = '';
+        if (typeof apiInvalidate === 'function') apiInvalidate();
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}. Нажмите «Начать».`, 'success');
+        if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
+        else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
+    } catch (e) {
+        showToast(e.message || 'Не удалось загрузить колоду. Проверьте связь.', 'error');
+        btn.disabled = false;
+        btn.textContent = label;
+    }
+}
+
+function renderReadyDeck(d) {
+    const dateInput = oqEl('input', {
+        type: 'date', value: readyDeckDefaultDate(d.exam_days), min: new Date().toISOString().slice(0, 10),
+        class: 'bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100',
+        'aria-label': 'Дата экзамена',
+    });
+    const btn = oqEl('button', {
+        type: 'button',
+        class: 'flex-1 flex items-center justify-center gap-2 border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 text-[11px] font-mono font-bold uppercase tracking-wide text-primary hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors',
+        text: 'Загрузить',
+    });
+    btn.addEventListener('click', () => importReadyDeck(d, dateInput.value, btn));
+    return oqEl('div', { class: 'flex flex-col gap-1.5' }, [
+        oqEl('div', { class: 'text-xs font-medium text-neutral-900 dark:text-neutral-100', text: d.title || d.id }),
+        oqEl('div', { class: 'text-[10px] text-neutral-500', text: `${deckTopics(d.topics)} · ${deckCards(d.cards)} · ${deckTickets(d.tickets)}` }),
+        oqEl('label', { class: 'flex items-center gap-2 text-[10px] text-neutral-500' }, ['Экзамен', dateInput]),
+        oqEl('div', { class: 'flex gap-2' }, [btn]),
+    ]);
+}
+
+// После обрыва связи: есть ли уже готовый план этой колоды (тогда предмет возвращается, иначе пусто)
+async function readyDeckAlreadyLoaded(d) {
+    if (!d.subject) return '';
+    try {
+        const plan = await apiGetJson(`/api/exam/${encodeURIComponent(d.subject)}`, { ttl: 0, stale: false });
+        return plan && plan.active && plan.status === 'ready' ? d.subject.toLowerCase() : '';
+    } catch (_) { return ''; }
+}
+
+async function importReadyDeck(d, examDate, btn, replace = false) {
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Загружаю…';
+    try {
+        // Загрузка колоды дольше обычного запроса (сотни карточек): ждём до минуты
+        const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ exam_date: examDate || null, replace }) };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(60000);
+        let res;
+        try {
+            res = await apiFetch(`/api/decks/${encodeURIComponent(d.id)}/import`, opts);
+        } catch (netErr) {
+            // Ответ мог потеряться, когда колода уже загрузилась: повторять загрузку нельзя (она спросит о замене)
+            const loaded = await readyDeckAlreadyLoaded(d);
+            if (!loaded) throw netErr;
+            showToast('Колода уже загружена. Нажмите «Начать».', 'success');
+            if (typeof openReadySubject === 'function') await openReadySubject(loaded);
+            return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 && !replace) {
+            if (confirm('Эта колода уже загружена. Загрузить заново? Прогресс по совпадающим карточкам и пройденным урокам сохранится; новые карточки начнутся с нуля, убранные из колоды удалятся.')) {
+                btn.disabled = false;
+                btn.textContent = label;
+                return importReadyDeck(d, examDate, btn, true);
+            }
+            return;
+        }
+        if (!res.ok) throw new Error(oqErrorText(data, 'Не удалось загрузить колоду.'));
+        if (typeof apiInvalidate === 'function') apiInvalidate();
+        showToast(`Колода загружена: ${deckTopics(data.nodes)}, ${deckCards(data.cards)}, ${deckTickets(data.tickets)}. Нажмите «Начать».`, 'success');
+        // Сразу на стартовый экран предмета: дальше одна кнопка «Начать» ведёт по плану (урок, карточки, билеты)
+        if (typeof openReadySubject === 'function') await openReadySubject(data.subject);
+        else if (typeof loadDynamicSubjects === 'function') await loadDynamicSubjects();
+        if (typeof updateGlobalBadges === 'function') updateGlobalBadges();
+    } catch (e) {
+        showToast(e.message || 'Не удалось загрузить колоду. Проверьте связь.', 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+    }
+}
+
+window.addEventListener('load', () => { setTimeout(() => window.loadReadyDecks && window.loadReadyDecks(), 2000); });

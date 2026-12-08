@@ -933,7 +933,6 @@ html, body {
 .starter-more { display: flex; gap: 8px; }
 /* Первый запуск: только кот и одна кнопка «Загрузить материал». Ручные режимы и билеты появятся, когда будет что учить */
 .starter-welcome .starter-more,
-.starter-welcome #starter-exam,
 .starter-welcome #starter-priority { display: none; }
 .starter-tile {
     position: relative; flex: 1 1 0; min-width: 0;
@@ -1110,8 +1109,32 @@ html, body {
 .exam-sim-timer { font: 700 22px/1 "JetBrains Mono", ui-monospace, monospace; text-align: center; }
 .exam-sim-timer.over { color: var(--dg-red); }
 .exam-sim-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
+ul.exam-sim-list { list-style: disc; }
+ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
+.exam-sim-list li + li { margin-top: 4px; }
+.exam-sim-list li::marker { color: var(--md-sys-color-outline, #9ca3af); }
 .exam-sim-hit { color: var(--dg-green-ink); }
 .exam-sim-miss { color: var(--dg-red); }
+.exam-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.exam-chip { min-width: 36px; padding: 6px 10px; border-radius: 10px; border: 1px solid #e5e5e5; background: transparent; color: inherit; font: 700 12px/1 "JetBrains Mono", ui-monospace, monospace; cursor: pointer; }
+.dark .exam-chip { border-color: #2a2a2a; }
+.exam-chip.flash, .exam-flash-mark { color: var(--dg-violet); border-color: var(--dg-violet-line); background: var(--dg-violet-soft); }
+.exam-flash-mark { display: inline-block; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--dg-violet-line); font-size: 10px; font-weight: 700; margin-left: 6px; vertical-align: 1px; }
+.exam-item { cursor: pointer; }
+.exam-item.today .exam-item-q::before { content: "сегодня"; display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 8px; background: var(--dg-green); color: #ffffff; font: 700 9px/1.4 "JetBrains Mono", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.05em; vertical-align: 1px; }
+.exam-flash-mark.star { color: #b45309; border-color: rgba(180, 83, 9, .35); background: rgba(245, 158, 11, .12); }
+.exam-select { width: auto; min-width: 130px; padding: 6px 10px; }
+.exam-mark-btn { padding: 8px 12px; border-radius: 10px; border: 1px solid #e5e5e5; background: transparent; color: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.dark .exam-mark-btn { border-color: #2a2a2a; }
+.exam-mark-btn.on { color: var(--dg-violet); border-color: var(--dg-violet-line); background: var(--dg-violet-soft); }
+.card-marks { display: flex; justify-content: center; gap: 8px; padding-top: 2px; }
+.card-marks button { padding: 4px 10px; border-radius: 999px; border: 1px solid #e5e5e5; background: transparent; color: #737373; font-size: 12px; cursor: pointer; }
+.dark .card-marks button { border-color: #2a2a2a; }
+.card-marks button.on { color: var(--dg-violet); border-color: var(--dg-violet-line); background: var(--dg-violet-soft); }
+.exam-toggle { width: 20px; height: 20px; accent-color: var(--dg-violet); flex-shrink: 0; }
+.exam-change { padding: 10px; border-radius: 12px; border: 1px solid var(--dg-violet-line); background: var(--dg-violet-soft); font-size: 12px; line-height: 1.45; }
+.exam-change b { display: block; margin-bottom: 2px; }
+.exam-change .before { color: #8a8a8a; }
 .starter-priority { margin-top: 6px; }
 .starter-priority.hidden { display: none; }
 
@@ -1915,3 +1938,260 @@ html, body {
 .cfg-subject-actions:not(:has(.cfg-chip:not(.hidden))) { display: none; }
 /* Название предмета в шапке — обычным шрифтом */
 #subject-selector { font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: 0; font-size: 13px; }
+
+/* ==========================================================================
+   Урок как серия вопросов: текст сразу, кот — короткая реакция рядом с ответом
+   ========================================================================== */
+.lesson-cat-say {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #525252;
+    max-width: 14ch;
+}
+.dark .lesson-cat-say { color: #d4d4d4; }
+/* «Тихий» режим (по умолчанию): маленький кот с репликой-реакцией над текстом, текст — обычный блок без «хвостика» */
+.lesson-quiet .lesson-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.lesson-quiet .lesson-cat-wrap { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.lesson-quiet .lesson-cat { font-size: 10px; }
+.lesson-quiet .lesson-bubble { background: transparent; border-color: transparent; padding: 0 2px; cursor: default; }
+.dark .lesson-quiet .lesson-bubble { background: transparent; border-color: transparent; }
+.lesson-quiet .lesson-bubble::before { display: none; }
+.lesson-quiet .lesson-text { font-size: 15px; line-height: 1.55; min-height: 0; user-select: text; }
+.lesson-voice .lesson-cat-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.lesson-voice .lesson-cat-say { font-size: 10.5px; text-align: center; }
+
+.lesson-explain { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 12px; background: #f5f5f5; user-select: text; }
+.dark .lesson-explain { background: #1f1f1f; }
+.lesson-explain.hidden, .lesson-tools.hidden, .lesson-cat-say.hidden { display: none; }
+.lesson-explain-lead { margin: 0; font-size: 13.5px; font-weight: 700; line-height: 1.45; }
+.lesson-explain-text { margin: 0; font-size: 14px; line-height: 1.55; }
+
+.lesson-ask-form { display: flex; flex-direction: column; gap: 8px; }
+.lesson-field-label { font-size: 12px; font-weight: 600; color: #525252; }
+.dark .lesson-field-label { color: #a3a3a3; }
+.lesson-input {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid #d4d4d4;
+    background: #ffffff;
+    font-size: 14px;
+    line-height: 1.4;
+    color: inherit;
+    resize: vertical;
+    user-select: text;
+}
+.dark .lesson-input { border-color: #404040; background: #171717; }
+.lesson-input:focus { outline: none; border-color: currentColor; }
+.lesson-input-ok { border-color: #10b981 !important; background: rgba(16, 185, 129, 0.08) !important; }
+.lesson-input-bad { border-color: #f43f5e !important; background: rgba(244, 63, 94, 0.07) !important; }
+.lesson-ask-submit {
+    align-self: flex-start;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid #171717;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.dark .lesson-ask-submit { border-color: #e5e5e5; }
+.lesson-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.lesson-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid #d4d4d4;
+    font-size: 12px;
+    color: #525252;
+    cursor: pointer;
+}
+.lesson-chip-btn .material-symbols-outlined { font-size: 15px; }
+.lesson-chip-btn.is-on { border-color: #f59e0b; color: #b45309; background: rgba(245, 158, 11, 0.10); }
+.dark .lesson-chip-btn { border-color: #404040; color: #d4d4d4; }
+
+/* Карточка: метка «из урока», своя аналогия на обороте, «переписать / не нужна» при первом знакомстве */
+.card-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.12);
+    color: #b45309;
+}
+.card-flag .material-symbols-outlined { font-size: 14px; }
+.card-analogy { padding: 10px 12px; border-radius: 12px; border: 1px dashed #d4d4d4; text-align: left; font-size: 12.5px; line-height: 1.45; }
+.dark .card-analogy { border-color: #404040; }
+.card-analogy-label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #737373; margin-bottom: 2px; }
+.card-analogy-breaks { margin-top: 6px; color: #737373; }
+.card-own-tools { display: flex; justify-content: center; gap: 14px; padding-top: 2px; }
+.card-own-tools button { font-size: 12px; color: #737373; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; background: none; border: 0; }
+.card-own-tools button:hover { color: inherit; }
+.card-rewrite { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.card-rewrite textarea { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid #d4d4d4; background: #ffffff; font-size: 13px; color: inherit; }
+.dark .card-rewrite textarea { border-color: #404040; background: #171717; }
+.card-rewrite-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.card-rewrite-actions button { padding: 6px 12px; border-radius: 10px; font-size: 12.5px; font-weight: 700; border: 1px solid #d4d4d4; cursor: pointer; }
+.card-rewrite-actions .is-primary { background: #171717; color: #ffffff; border-color: #171717; }
+.dark .card-rewrite-actions .is-primary { background: #e5e5e5; color: #0e0e0e; border-color: #e5e5e5; }
+
+/* ===== Единый стиль: пометки, плашки, рамки (последний слой, перекрывает прежние правила) ===== */
+:root {
+    --dg-amber: #b45309; --dg-amber-soft: rgba(245, 158, 11, 0.13);
+    --dg-tint: rgba(0, 0, 0, 0.035); --dg-hair: rgba(0, 0, 0, 0.08);
+    --dg-r-chip: 8px; --dg-r-block: 12px;
+}
+.dark {
+    --dg-amber: #fbbf24; --dg-amber-soft: rgba(251, 191, 36, 0.14);
+    --dg-tint: rgba(255, 255, 255, 0.05); --dg-hair: rgba(255, 255, 255, 0.09);
+}
+
+/* Пометка «изменилось» (bolt) и «важно» (star): значок в пилюле, один акцентный цвет на пометку */
+.mark-pill {
+    --mk: var(--dg-violet); --mk-soft: var(--dg-violet-soft);
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
+    height: 20px; padding: 0 7px; border-radius: var(--dg-r-chip); border: 0;
+    background: var(--mk-soft); color: var(--mk);
+    font: 700 10px/1 "JetBrains Mono", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.05em;
+    vertical-align: middle; white-space: nowrap;
+}
+.mark-pill--star { --mk: var(--dg-amber); --mk-soft: var(--dg-amber-soft); }
+.mark-pill .material-symbols-outlined { font-size: 14px; line-height: 1; font-variation-settings: 'FILL' 1, 'wght' 500; }
+.mark-pill--icon { height: 16px; padding: 0 3px; margin-left: 4px; }
+.mark-pill--icon .material-symbols-outlined { font-size: 12px; }
+/* Кнопка: выключена — нейтральная, включена — цвет пометки и закрашенный значок */
+button.mark-pill { height: 32px; padding: 0 12px; font-size: 11px; cursor: pointer; background: var(--dg-tint); color: #737373; transition: background .15s ease, color .15s ease; }
+.dark button.mark-pill { color: #a3a3a3; }
+button.mark-pill .material-symbols-outlined { font-size: 16px; font-variation-settings: 'FILL' 0, 'wght' 400; }
+button.mark-pill.is-on { background: var(--mk-soft); color: var(--mk); }
+button.mark-pill.is-on .material-symbols-outlined { font-variation-settings: 'FILL' 1, 'wght' 500; }
+button.mark-pill:disabled { opacity: .4; cursor: not-allowed; }
+button.mark-pill--all { --mk: #ffffff; }
+button.mark-pill--all.is-on { background: #1c1b1b; color: #ffffff; }
+.dark button.mark-pill--all.is-on { background: #e5e5e5; color: #171717; }
+.mark-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.mark-seg .mark-pill--all .material-symbols-outlined { font-size: 14px; }
+.card-marks { gap: 8px; }
+.card-marks button.mark-pill { height: 30px; }
+#exam-ticket-marks { gap: 8px; flex-wrap: wrap; }
+
+/* Плашка «сегодня» в том же языке, что и пометки */
+.exam-item.today .exam-item-q::before { border-radius: var(--dg-r-chip); padding: 2px 7px; font-size: 10px; line-height: 1; letter-spacing: 0.05em; vertical-align: middle; }
+
+/* Блоки без рамок: лёгкая подложка вместо обводки; подписи разделов — моно, капсом */
+.exam-card, .exam-stat, .exam-chip, .exam-change { border: 0; background: var(--dg-tint); }
+.exam-card { border-radius: var(--dg-r-block); padding: 14px; gap: 10px; }
+.exam-card-warn { background: var(--dg-red-soft); }
+.exam-stat { border-radius: var(--dg-r-block); }
+.exam-chip { border-radius: var(--dg-r-chip); min-width: 40px; display: inline-flex; align-items: center; justify-content: center; }
+.exam-chip.flash { background: var(--dg-violet-soft); color: var(--dg-violet); }
+.exam-change { background: var(--dg-violet-soft); border-radius: var(--dg-r-block); }
+.exam-change b { display: flex; align-items: center; gap: 6px; }
+.exam-item { border-bottom-color: var(--dg-hair); padding: 10px 2px; }
+.exam-missing-item { border: 0; border-radius: var(--dg-r-block); }
+.starter-exam { border-radius: var(--dg-r-block); }
+.exam-section { color: #737373; }
+#exam-review { gap: 20px; }
+#exam-modal .oq-btn, #exam-modal .oq-modal-field { border-color: transparent; background: var(--dg-tint); }
+#exam-modal .oq-btn-primary { background: #6366f1; color: #fff; }
+.lesson-bubble { border-color: transparent !important; }
+
+/* Урок и предтест: варианты без тяжёлых рамок, состояния выбран/верно/неверно остаются заметными */
+.lesson-option { border-color: transparent; background: var(--dg-tint); }
+.dark .lesson-option { border-color: transparent; background: var(--dg-tint); }
+.lesson-option:hover:not(:disabled) { border-color: var(--dg-hair); }
+.pt-conf-btn { border-color: transparent; background: var(--dg-tint); }
+.dark .pt-conf-btn { border-color: transparent; }
+.pt-conf-btn.is-active { border-color: var(--dg-violet-line); }
+.pt-input { border-color: var(--dg-hair); }
+.lesson-visual-card { border-color: transparent; background: var(--dg-tint); }
+.dark .lesson-visual-card { border-color: transparent; background: var(--dg-tint); }
+
+/* Модальные окна урока, пути, экзамена, практики: на телефоне без внешней рамки и боковых полей */
+.dg-modal-outer { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+.dg-modal-shell > div[class*="border-b"], .dg-modal-shell > div[class*="border-t"] { border-color: var(--dg-hair); }
+@media (min-width: 641px) {
+    .dg-modal-outer { padding-left: max(env(safe-area-inset-left, 0px), 16px); padding-right: max(env(safe-area-inset-right, 0px), 16px); }
+    .dg-modal-shell { border: 1px solid var(--dg-hair); border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12); }
+}
+#oq-modal.dg-modal-outer { padding-top: 12px; padding-bottom: 12px; }
+@media (max-width: 640px) {
+    .lesson-body { padding: 20px; }
+    /* Карточка тренировки: без рамки, тени и скруглённого контура */
+    #card-front, #card-back { border-color: transparent !important; box-shadow: none !important; border-radius: 0 !important; }
+}
+.mark-seg button.mark-pill { padding: 0 9px; gap: 3px; letter-spacing: 0.03em; }
+.exam-chip .mark-pill { background: transparent; padding: 0; margin-left: 3px; }
+@media (max-width: 640px) {
+    .dg-modal-shell { background-color: transparent !important; }
+    #card-front, #card-back { background-color: transparent !important; }
+}
+.path-run-card { border-color: transparent !important; background: var(--dg-tint) !important; border-radius: var(--dg-r-block); box-shadow: none; }
+.starter-exam, .starter-exam-on { border: 0; background: var(--dg-tint); }
+.starter-exam-on { background: var(--dg-violet-soft); }
+.starter-exam:hover { background: var(--dg-violet-soft); }
+.starter-tile, .dark .starter-tile { border-color: transparent; background: var(--dg-tint); }
+.starter-tile-badge, .dark .starter-tile-badge { border-radius: var(--dg-r-chip); border-color: transparent; }
+#ready-decks-block { border-color: transparent !important; background-color: var(--dg-tint) !important; box-shadow: none !important; border-radius: var(--dg-r-block) !important; }
+#ready-decks-block button, #ready-decks-block input, #ready-decks-block select { border-color: transparent !important; background-color: var(--dg-tint) !important; }
+#ready-decks-block #deck-upload-box { border-top-color: var(--dg-hair) !important; }
+button[onclick="openOpenQuestionsModal()"] { border-color: transparent !important; background-color: var(--dg-tint); }
+.exam-item.today .exam-item-q::before { background: rgba(16, 185, 129, 0.14); color: var(--dg-green-ink); }
+
+/* Размытые ключевые слова определения: строка с кнопкой «Открыть все» */
+.blur-def-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.blur-def-actions.hidden { display: none; }
+
+/* ===== Единый стиль: добор для остальных экранов (карточки, настройки, статистика, готовые колоды, урок) ===== */
+/* Разделы настроек и статистики: подложка вместо обводки, тот же радиус, что у блоков экзамена */
+.cfg-card, .dark .cfg-card,
+#screen-stats [class*="rounded-2xl"][class*="border"],
+#screen-config [class*="rounded-2xl"][class*="border"],
+#screen-data [class*="rounded-2xl"][class*="border"] {
+    border-color: transparent; background-color: var(--dg-tint); box-shadow: none; border-radius: var(--dg-r-block);
+}
+.cfg-option, .dark .cfg-option { border-color: transparent; background: #ffffff; }
+.cfg-option:hover { border-color: var(--dg-hair); }
+.cfg-option-on, .dark .cfg-option-on { background: #171717; border-color: #171717; color: #ffffff; }
+.dark .cfg-option-on { background: #f5f5f5; border-color: #f5f5f5; color: #171717; }
+.cfg-row, .dark .cfg-row { border-top-color: var(--dg-hair); }
+#screen-config input[class*="border-neutral-300"], #screen-config select[class*="border-neutral-300"],
+#screen-config textarea[class*="border-neutral-300"] { border-color: var(--dg-hair); border-radius: var(--dg-r-block); }
+#screen-config button[class*="border-neutral-300"] { border-color: transparent; background-color: var(--dg-tint); border-radius: var(--dg-r-block); }
+#screen-config [class*="border-neutral-200"][class*="rounded-xl"]:not([class*="rounded-2xl"]) { border-color: transparent; background-color: var(--dg-tint); }
+
+/* Фильтры и действия «Карточек»: плашки без обводки, включённое состояние не меняется */
+.archive-filter:not(.archive-filter-on), .dark .archive-filter:not(.archive-filter-on),
+.archive-action:not(.archive-action-active), .dark .archive-action:not(.archive-action-active) {
+    border-color: transparent; background: var(--dg-tint); border-radius: var(--dg-r-block);
+}
+.archive-filter, .archive-action { border-radius: var(--dg-r-block); }
+.archive-row { border-bottom-color: var(--dg-hair); }
+.card-view-btn, .dark .card-view-btn { border-color: transparent; background: var(--dg-tint); border-radius: var(--dg-r-block); }
+.card-view-btn-danger, .dark .card-view-btn-danger { background: var(--dg-red-soft); }
+.card-view-actions, .dark .card-view-actions { border-top-color: var(--dg-hair); }
+
+/* Урок: пример и факты — подложкой, без боковой черты; правка карточки — теми же кнопками */
+.dg-example-box, .dark .dg-example-box { border: 0; border-radius: var(--dg-r-block); background: var(--dg-tint); }
+.lesson-facts li, .dark .lesson-facts li { border: 0; border-radius: var(--dg-r-chip); background: var(--dg-tint); padding: 6px 10px; }
+.card-analogy, .dark .card-analogy { border: 0; background: var(--dg-tint); border-radius: var(--dg-r-block); }
+.card-rewrite textarea, .dark .card-rewrite textarea { border-color: var(--dg-hair); border-radius: var(--dg-r-block); }
+.card-rewrite-actions button { border-color: transparent; background: var(--dg-tint); border-radius: var(--dg-r-block); }
+.card-rewrite-actions .is-primary, .dark .card-rewrite-actions .is-primary { background: #6366f1; color: #ffffff; border-color: transparent; }
+.oq-modal-field { border-color: var(--dg-hair); border-radius: var(--dg-r-block); }
+.oq-point { border-radius: var(--dg-r-chip); }
+
+/* Готовые колоды: поле даты и «Загрузить свою» в том же стиле на всех экранах */
+#ready-decks-block, #ready-decks-block button, #ready-decks-block input { border-radius: var(--dg-r-block) !important; }
+
+/* Телефон: вся рамка блоков уходит, остаётся подложка */
+@media (max-width: 640px) {
+    .cfg-card, .practice-gold-box, .kgp-sect { border-left-color: transparent; border-right-color: transparent; }
+}

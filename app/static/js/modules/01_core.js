@@ -104,14 +104,85 @@ async function apiFetch(url, options = {}) {
     if (!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         opts.signal = AbortSignal.timeout(12000);
     }
-    
-    return fetch(url, opts);
+
+    const method = String(opts.method || 'GET').toUpperCase();
+    let res;
+    try {
+        res = await fetch(url, opts);
+    } catch (e) {
+        // Сети нет или она не ответила: показываем тихую отметку вместо ошибок, ответы лежат в очереди
+        if (e && (e.name === 'TypeError' || e.name === 'TimeoutError')) setNetworkState(false);
+        throw e;
+    }
+    setNetworkState(true);
+    // Любая успешная запись меняет состояние на сервере: ранее прочитанное (план, счётчики, следующий шаг) устарело
+    if (method !== 'GET' && method !== 'HEAD' && res.ok) apiInvalidate();
+    return res;
 }
+
+// ============================================================================
+// СЕТЬ: отметка «нет сети» и короткая память для повторяющихся чтений (смена экранов не должна перезапрашивать одно и то же)
+// ============================================================================
+let networkOnline = true;
+function setNetworkState(online) {
+    if (networkOnline === online) return;
+    networkOnline = online;
+    if (typeof renderAnswerSyncBadge === 'function') renderAnswerSyncBadge();
+    if (online && typeof flushAnswerQueue === 'function' && answerQueue.length && !answerFlushing) flushAnswerQueue(true);
+}
+
+const apiCache = new Map();      // url -> { t, data }
+const apiLastGood = new Map();   // url -> data: на случай обрыва связи показываем последнее известное
+const apiInflight = new Map();   // url -> Promise: одинаковые запросы подряд идут одним
+let apiCacheGen = 0;
+
+function apiInvalidate() {
+    apiCacheGen++;
+    apiCache.clear();
+    apiInflight.clear();
+}
+window.apiInvalidate = apiInvalidate;
+
+// JSON по GET с короткой памятью (ttl, мс). Сбой сети при stale=true отдаёт последнее известное значение;
+// ответ сервера с ошибкой (4xx/5xx) всегда бросает исключение со status.
+window.apiGetJson = async function(url, { ttl = 15000, stale = true } = {}) {
+    const hit = apiCache.get(url);
+    if (hit && Date.now() - hit.t < ttl) return hit.data;
+    if (apiInflight.has(url)) return apiInflight.get(url);
+    const gen = apiCacheGen;
+    const p = (async () => {
+        let res;
+        try {
+            res = await apiFetch(url);
+        } catch (e) {
+            if (stale && apiLastGood.has(url)) return apiLastGood.get(url);
+            throw e;
+        }
+        if (!res.ok) {
+            const err = new Error(`HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+        }
+        const data = await res.json();
+        apiLastGood.set(url, data);
+        if (gen === apiCacheGen) apiCache.set(url, { t: Date.now(), data });
+        return data;
+    })();
+    apiInflight.set(url, p);
+    try { return await p; } finally { if (apiInflight.get(url) === p) apiInflight.delete(url); }
+};
 
 // ============================================================================
 // УВЕДОМЛЕНИЯ: неблокирующие тосты вместо системных alert() (в Telegram WebView они выглядят как сбой)
 // confirm() остаётся системным: там нужен ответ пользователя.
 // ============================================================================
+// Название предмета в канонической форме, как на сервере (graph_service.canonical_subject_text): «/» и «\\» → «-», «?» и «#» убираются,
+// пробелы схлопываются. Источник истины — сервер; это лишь чтобы адрес запроса не ломался.
+window.normalizeSubjectName = function(value) {
+    return String(value == null ? '' : value).normalize('NFC')
+        .replace(/\s*[\/\\]\s*/g, '-').replace(/[?#]/g, '')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+};
 window.nativeAlert = window.alert.bind(window);
 window.showToast = function(message, kind = 'info') {
     try {
@@ -150,6 +221,8 @@ window.alert = function(message) {
 // ============================================================================
 // НАДЁЖНАЯ ОТПРАВКА ОТВЕТОВ: очередь в localStorage, повторы, идемпотентность (client_id)
 // Ответ ставится в очередь сразу, уходит на сервер по порядку; при сбое сети остаётся и уходит позже.
+// В очереди — ответы на карточки (/api/answer) и записи урока (предтест, прохождение, события): у записи есть url.
+// Сервер по client_id узнаёт повтор и не записывает его второй раз.
 // ============================================================================
 const ANSWER_QUEUE_KEY = 'dg_answer_queue_v1';
 const ANSWER_QUEUE_MAX = 500;
@@ -158,6 +231,7 @@ let answerFlushing = false;
 let answerRetryTimer = null;
 let answerRetryDelay = 4000;
 let answerLastFailed = false;
+const answerWaiters = new Map();   // client_id -> resolve: кто ждёт исхода конкретной записи ('sent' | 'queued' | 'rejected')
 
 function newClientId() {
     try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (_) {}
@@ -172,34 +246,45 @@ function restoreAnswerQueue() {
     try {
         const raw = localStorage.getItem(ANSWER_QUEUE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.card_id && x.client_id).slice(-ANSWER_QUEUE_MAX);
+        if (Array.isArray(parsed)) answerQueue = parsed.filter(x => x && x.client_id && (x.card_id || x.url)).slice(-ANSWER_QUEUE_MAX);
     } catch (_) { answerQueue = []; }
 }
 
+function settleWaiter(clientId, outcome) {
+    const w = answerWaiters.get(clientId);
+    if (w) { answerWaiters.delete(clientId); w(outcome); }
+}
+
+// Тихая отметка вверху (внизу перекрывала кнопки ответа): нет сети — ответы лежат в очереди и уйдут сами. Не ошибка и не тревога.
 function renderAnswerSyncBadge() {
     let el = document.getElementById('answer-sync-badge');
     const pending = answerQueue.length;
-    if (!pending || !answerLastFailed) {
+    if (networkOnline && (!pending || !answerLastFailed)) {
         if (el) el.remove();
         return;
     }
+    if (!document.body) return;
     if (!el) {
         el = document.createElement('button');
         el.id = 'answer-sync-badge';
         el.type = 'button';
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
-        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tg-safe-bottom,0px) + 72px);z-index:9999;' +
-            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:8px 14px;border-radius:16px;border:1px solid #f59e0b;background:#1c1917;color:#fbbf24;font:600 12px/1.3 monospace;cursor:pointer;';
+        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--tg-safe-top,0px) + 10px);z-index:9999;' +
+            'width:max-content;max-width:calc(100vw - 32px);text-align:center;padding:5px 12px;border-radius:14px;border:1px solid #525252;' +
+            'background:#171717;color:#d4d4d4;font:500 11px/1.3 system-ui,sans-serif;cursor:pointer;opacity:.92;';
         el.onclick = () => flushAnswerQueue(true);
         document.body.appendChild(el);
     }
-    el.textContent = `Не отправлено ответов: ${pending}. Нажмите, чтобы повторить`;
+    el.textContent = pending
+        ? `Нет сети, ответы сохранятся (${pending})`
+        : 'Нет сети, ответы сохранятся';
 }
 
 function scheduleAnswerRetry() {
     answerLastFailed = true;
     renderAnswerSyncBadge();
+    answerQueue.forEach(it => settleWaiter(it.client_id, 'queued'));
     if (answerRetryTimer) return;
     answerRetryTimer = setTimeout(() => {
         answerRetryTimer = null;
@@ -216,13 +301,15 @@ async function flushAnswerQueue(manual = false) {
     try {
         while (answerQueue.length) {
             const item = answerQueue[0];
+            const url = item.url || '/api/answer';
+            const opts = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item.url ? { ...(item.body || {}), client_id: item.client_id } : item)
+            };
             let res;
             try {
-                res = await apiFetch('/api/answer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(item)
-                });
+                res = item.url ? await apiFetch(item.url, opts) : await apiFetch('/api/answer', opts);
             } catch (_) {
                 scheduleAnswerRetry();
                 return;
@@ -232,11 +319,13 @@ async function flushAnswerQueue(manual = false) {
                 persistAnswerQueue();
                 sentAny = true;
                 answerRetryDelay = 4000;
+                settleWaiter(item.client_id, 'sent');
             } else if (res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status)) {
-                // Ответ невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
-                console.warn('[Data Grinder] Ответ отклонён сервером, пропускаю:', res.status, item.card_id);
+                // Запись невозможно принять (карточка удалена и т.п.) — повторять бессмысленно
+                console.warn('[Data Grinder] Запись отклонена сервером, пропускаю:', res.status, url);
                 answerQueue.shift();
                 persistAnswerQueue();
+                settleWaiter(item.client_id, 'rejected');
             } else {
                 scheduleAnswerRetry();
                 return;
@@ -252,12 +341,27 @@ async function flushAnswerQueue(manual = false) {
     }
 }
 
-// Единая точка отправки ответа: ставит в очередь и запускает отправку
-window.queueAnswer = function(payload) {
-    answerQueue.push({ ...payload, client_id: newClientId(), answered_at: Date.now() });
+function pushQueueItem(item) {
+    answerQueue.push(item);
     if (answerQueue.length > ANSWER_QUEUE_MAX) answerQueue.shift();
     persistAnswerQueue();
+    apiInvalidate();   // состояние на сервере вот-вот изменится: прочитанное раньше (счётчики, следующий шаг) устарело
+}
+
+// Единая точка отправки ответа на карточку: ставит в очередь и запускает отправку
+window.queueAnswer = function(payload) {
+    pushQueueItem({ ...payload, client_id: newClientId(), answered_at: Date.now() });
     return flushAnswerQueue();
+};
+
+// Запись урока и т.п. через ту же очередь: { url, body }. Возвращает 'sent' (дошла), 'queued' (нет сети: сохранена,
+// уйдёт сама) или 'rejected' (сервер не принял). Тот же client_id при повторе: сервер не запишет дважды.
+window.queueRequest = function(url, body) {
+    const clientId = newClientId();
+    const outcome = new Promise(resolve => answerWaiters.set(clientId, resolve));
+    pushQueueItem({ url, body: body || {}, client_id: clientId, queued_at: Date.now() });
+    flushAnswerQueue();
+    return outcome;
 };
 
 restoreAnswerQueue();
@@ -276,7 +380,8 @@ async function syncUserTimezone() {
     } catch (_) {}
 }
 window.addEventListener('load', () => { setTimeout(syncUserTimezone, 1500); });
-window.addEventListener('online', () => flushAnswerQueue(true));
+window.addEventListener('online', () => { setNetworkState(true); flushAnswerQueue(true); });
+window.addEventListener('offline', () => setNetworkState(false));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushAnswerQueue(); });
 window.addEventListener('load', () => { if (answerQueue.length) flushAnswerQueue(); });
 
@@ -699,11 +804,12 @@ window.detectCardDomain = function(card) {
     const hasPinyinCue = /(пиньин|pinyin|тон|tone|hsk)/i.test(sec);
     const isLanguage = hasHanzi || hasKana || hasHangul || langSubMatch || hasPinyinCue;
 
-    const isLaw = !isLanguage && (
+    const isQuestionDeckCard = /^(?:вопрос|билет)\s+\d+$/i.test(sec.trim());   // карточки колоды вопросов: свои подписи, без «НОРМА»
+    const isLaw = !isLanguage && !isQuestionDeckCard && (
         /(law|право|гк\b|ук\b|апк\b|гпк\b|упк\b|коап|конст|суд|юрис|арбитраж|кодекс)/i.test(sub)
         || /(?:^|[\s(])(ст\.|ч\.\s*\d+|п\.\s*\d+|гк\s*рф|ук\s*рф|апк\s*рф|гпк\s*рф|фз\s*№|конституц|правовая\s+норма|законодатель)/i.test(q + ' ' + sec + ' ' + trans)
     );
-    const isStem = !isLanguage && !isLaw && (
+    const isStem = !isLanguage && !isLaw && !isQuestionDeckCard && (
         /(phys|math|chem|bio|info|code|alg|calc|geom|mech|физ|хим|мат|инф|програм|алг|геом|механ)/i.test(sub)
         || /[=≈≤≥∑∫÷±→↔]/.test(sec)
         || /(формула|единица|СИ:|Дж|Вт|кг\/м|м\/с|моль|Ом)/i.test(sec + ' ' + trans)
@@ -849,6 +955,8 @@ window.splitSecondaryParts = function(secondary, domainInfo) {
         if (colonIdx > 0 && colonIdx <= 22) {
             label = chunk.slice(0, colonIdx).trim();
             value = chunk.slice(colonIdx + 1).trim() || chunk;
+        } else if (/^Билет\s+\d+$/i.test(chunk)) {
+            label = '';                                   // номер билета из готовой колоды — не норма
         } else if (idx === 0) {
             label = d.key === 'language'
                 ? (d.isChinese ? 'Пиньинь' : 'Чтение')
@@ -944,6 +1052,129 @@ window.toggleBlurToken = function(btn) {
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
 };
 
+// ---------- Размытие ключевых слов определения ----------
+// Разметка в ответе карточки: [[слово]] или **слово**. Без разметки слова выбираются автоматически и одинаково каждый раз.
+window.BLUR_MARK_RE = /\[\[(.+?)\]\]|\*\*(.+?)\*\*/gs;
+
+window.stripBlurMarkup = function(text) {
+    return String(text == null ? '' : text).replace(window.BLUR_MARK_RE, (m, a, b) => (a != null ? a : b));
+};
+
+window.BLUR_STOP_WORDS = new Set(`
+и в во не что он на я с со как а то все она так его но да ты к у же вы за бы по только ее мне было вот от меня еще нет о из ему
+теперь когда даже ну вдруг ли если уже или ни быть был него до вас нибудь опять уж вам ведь там потом себя ничего ей может они тут
+где есть надо ней для мы тебя их чем была сам чтоб без будто чего раз тоже себе под будет ж тогда кто этот того потому этого какой совсем
+ним здесь этом один почти мой тем чтобы нее сейчас были куда зачем всех никогда можно при наконец два об другой хоть после над больше
+тот через эти нас про всего них какая много разве три эту моя впрочем свою этой перед иногда чуть том нельзя такой им более
+всегда конечно всю между это этих этим этими которые который которая которое которых которого которому которой которым которыми котором
+являются является являться осуществляется осуществляются осуществляет осуществляют также либо лишь именно иной иные иных
+других другие своих свои своей свой своего своим могут должен должны должна должно будут любой любые каждый каждая
+каждое вся весь такие таких такое такая такого таким ими
+`.split(/\s+/).filter(Boolean));
+
+window.isDefinitionBlurEnabled = function() {
+    try { return localStorage.getItem('dg_def_blur') !== 'off'; } catch (_) { return true; }
+};
+
+window.BLUR_WORD_SRC = '[\\p{L}\\p{N}]+(?:[-\\u2011][\\p{L}\\p{N}]+)*';
+
+// Основа слова для грубого сравнения (первые 5 букв): «судоустройство» ~ «судоустройства»
+window.blurStem = function(w) {
+    return String(w || '').toLowerCase().replace(/ё/g, 'е').slice(0, 5);
+};
+
+// Диапазоны [start, end) в строке без разметки, которые надо размыть (детерминированно).
+window.pickBlurRanges = function(plain, question, count) {
+    const words = [];
+    const re = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let m;
+    while ((m = re.exec(plain)) !== null) words.push({ w: m[0], s: m.index, e: m.index + m[0].length });
+    const n = words.length;
+    if (n < 2) return [];
+    const k = Math.min(count != null ? count : Math.max(1, Math.min(3, Math.round(n / 12))), 3, n - 1);
+    if (k <= 0) return [];
+    const qStems = new Set();
+    const qRe = new RegExp(window.BLUR_WORD_SRC, 'gu');
+    let qm;
+    const qText = String(question || '');
+    while ((qm = qRe.exec(qText)) !== null) qStems.add(window.blurStem(qm[0]));
+    const freq = {};
+    words.forEach(x => { const st = window.blurStem(x.w); freq[st] = (freq[st] || 0) + 1; });
+    const cands = [];
+    words.forEach((x, i) => {
+        const low = x.w.toLowerCase().replace(/ё/g, 'е');
+        const hasDigit = /\p{N}/u.test(x.w);
+        if (window.BLUR_STOP_WORDS.has(low)) return;
+        if (!hasDigit && x.w.length < 4) return;
+        const st = window.blurStem(x.w);
+        let score = 0;
+        if (hasDigit) score += 6;
+        score += qStems.has(st) ? -6 : 4;
+        score += x.w.length >= 10 ? 4 : x.w.length >= 7 ? 3 : x.w.length >= 5 ? 2 : 1;
+        if (freq[st] > 1) score -= 2;
+        cands.push({ i, x, score, st });
+    });
+    cands.sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    const picked = [];
+    const usedStem = new Set();
+    const take = (allowAdjacent) => {
+        for (const c of cands) {
+            if (picked.length >= k) break;
+            if (picked.includes(c) || usedStem.has(c.st)) continue;
+            if (!allowAdjacent && picked.some(p => Math.abs(p.i - c.i) === 1)) continue;
+            picked.push(c);
+            usedStem.add(c.st);
+        }
+    };
+    take(false);
+    take(true);
+    return picked.sort((a, b) => a.i - b.i).map(c => [c.x.s, c.x.e]);
+};
+
+window.countBlurWords = function(s) {
+    return (String(s || '').match(new RegExp(window.BLUR_WORD_SRC, 'gu')) || []).length;
+};
+
+// HTML определения: ключевые слова скрыты нажимаемыми метками. Возвращает { html, count }.
+window.renderDefinitionHTML = function(card, opts = {}) {
+    const c = card || {};
+    const raw = String(c.translation || '');
+    const masked = opts.masked !== false;
+    const plain = window.stripBlurMarkup(raw);
+    const plainOut = { html: escapeHTML(plain), count: 0 };
+    if (!window.isDefinitionBlurEnabled()) return plainOut;
+    const qText = typeof formatClozePlain === 'function' ? formatClozePlain(String(c.text || '')) : String(c.text || '');
+    const isCloze = c.content_type === 'cloze' || /\{\{c\d+::/.test(String(c.text || ''));
+    const domain = window.detectCardDomain ? window.detectCardDomain(c) : null;
+    if (isCloze || (domain && domain.key === 'language')) return plainOut;
+
+    let ranges = [];
+    const re = new RegExp(window.BLUR_MARK_RE.source, 'gs');
+    let m, shift = 0;
+    while ((m = re.exec(raw)) !== null) {
+        const inner = m[1] != null ? m[1] : m[2];
+        const start = m.index - shift;
+        ranges.push([start, start + inner.length]);
+        shift += m[0].length - inner.length;
+    }
+    if (ranges.length) {
+        const marked = ranges.reduce((sum, r) => sum + window.countBlurWords(plain.slice(r[0], r[1])), 0);
+        if (marked >= window.countBlurWords(plain)) ranges = [];   // размечено всё — это не ключевые слова
+    }
+    if (!ranges.length) ranges = window.pickBlurRanges(plain, qText);
+    if (!ranges.length) return plainOut;
+
+    const cls = `blur-token ${masked ? 'is-masked' : 'is-revealed'}`;
+    let html = '', pos = 0;
+    ranges.forEach(([s, e]) => {
+        html += escapeHTML(plain.slice(pos, s));
+        html += `<button type="button" data-no-swipe class="${cls}" onclick="event.stopPropagation(); window.toggleBlurToken(this);" aria-label="Показать слово"><span class="blur-token-txt">${escapeHTML(plain.slice(s, e))}</span></button>`;
+        pos = e;
+    });
+    html += escapeHTML(plain.slice(pos));
+    return { html, count: ranges.length };
+};
+
 window.toggleCardScaffold = function(containerOrId, triggerBtn) {
     const container = typeof containerOrId === 'string'
         ? document.getElementById(containerOrId)
@@ -985,10 +1216,37 @@ window.toggleCardBlurScope = function(scopeOrId, triggerBtn) {
         t.classList.toggle('is-revealed', hasMasked);
     });
     if (triggerBtn) {
-        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть';
+        triggerBtn.textContent = hasMasked ? 'Скрыть' : 'Открыть все';
         triggerBtn.classList.toggle('is-active', hasMasked);
     }
     if (typeof triggerHaptic === 'function') triggerHaptic('light');
 };
 
 
+
+// --- Пометки «изменилось» и «важно»: один компонент везде (значок Material Symbols внутри пилюли) ---
+const MARK_META = {
+    flash: { icon: 'bolt', label: 'изменилось' },
+    star: { icon: 'star', label: 'важно' },
+};
+window.MARK_META = MARK_META;
+
+// Пилюля пометки. opts: label (true — с подписью), on (включена), tag ('span' | 'button'), attrs (строка атрибутов)
+function markPillHTML(k, opts) {
+    const o = opts || {};
+    const m = MARK_META[k];
+    if (!m) return '';
+    const tag = o.tag || 'span';
+    const cls = `mark-pill mark-pill--${k}${o.on ? ' is-on' : ''}${o.label ? '' : ' mark-pill--icon'}`;
+    const btn = tag === 'button' ? ` type="button" aria-pressed="${o.on ? 'true' : 'false'}"` : '';
+    const title = o.label ? '' : ` title="${m.label}" aria-label="${m.label}"`;
+    return `<${tag} class="${cls}"${btn}${title}${o.attrs ? ' ' + o.attrs : ''}><span class="material-symbols-outlined" aria-hidden="true">${m.icon}</span>${o.label ? `<span class="mark-pill-text">${m.label}</span>` : ''}</${tag}>`;
+}
+window.markPillHTML = markPillHTML;
+
+function markPillEl(k, opts) {
+    const t = document.createElement('template');
+    t.innerHTML = markPillHTML(k, opts);
+    return t.content.firstElementChild;
+}
+window.markPillEl = markPillEl;

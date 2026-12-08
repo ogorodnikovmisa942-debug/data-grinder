@@ -8,7 +8,7 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.core.config import settings
 from app.database.models import AiTelemetryLog, ExamPlan, GenerationJob, UserSetting, utc_now
@@ -94,8 +94,11 @@ async def get_plan(db, user_id: str) -> str:
 
 async def usage(db, user_id: str) -> dict:
     since = month_start()
+    # Вызовы на своём ключе пользователя (paid_by="user") — не расход владельца и в квоту не входят
     spent = (await db.execute(
-        select(func.coalesce(func.sum(AiTelemetryLog.cost_usd), 0.0)).where(AiTelemetryLog.user_id == user_id, AiTelemetryLog.created_at >= since)
+        select(func.coalesce(func.sum(AiTelemetryLog.cost_usd), 0.0)).where(
+            AiTelemetryLog.user_id == user_id, AiTelemetryLog.created_at >= since,
+            or_(AiTelemetryLog.paid_by.is_(None), AiTelemetryLog.paid_by != "user"))
     )).scalar() or 0.0
     books = (await db.execute(
         select(func.count(GenerationJob.id)).where(

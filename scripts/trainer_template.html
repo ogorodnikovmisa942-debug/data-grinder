@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>__TITLE__</title>
+<meta name="claude:search" content="Тренажёр для подготовки к зачёту: билеты, карточки с интервальным повторением, претест «сначала угадай», экзамен-симулятор и план по дням. Работает в браузере, прогресс хранится на устройстве и, если страница открыта в аккаунте, синхронизируется между устройствами. Похож на Anki или карточки для экзамена.">
+<style>
+:root {
+  --bg: #f6f6f3; --fg: #1d1d1f; --muted: #66666d; --card: #ffffff; --line: #e2e2de; --soft: #efefeb;
+  --accent: #2c5bc7; --accent-fg: #ffffff; --good: #1d7f47; --bad: #b8382b; --warn: #9a6a12; --flash: #9a6a12;
+  --good-bg: #e7f4ec; --bad-bg: #fbeceb; --warn-bg: #fbf3e3; --accent-bg: #e9effb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121214; --fg: #ececef; --muted: #9b9ba3; --card: #1b1b1f; --line: #2d2d33; --soft: #232328;
+    --accent: #86a8ff; --accent-fg: #0f1220; --good: #5cc98f; --bad: #ff7a6e; --warn: #e3b35c; --flash: #e3b35c;
+    --good-bg: #16291f; --bad-bg: #321a18; --warn-bg: #2e2513; --accent-bg: #1c2440;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121214; --fg: #ececef; --muted: #9b9ba3; --card: #1b1b1f; --line: #2d2d33; --soft: #232328;
+  --accent: #86a8ff; --accent-fg: #0f1220; --good: #5cc98f; --bad: #ff7a6e; --warn: #e3b35c; --flash: #e3b35c;
+  --good-bg: #16291f; --bad-bg: #321a18; --warn-bg: #2e2513; --accent-bg: #1c2440;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); }
+body { font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-text-size-adjust: 100%; }
+#app { max-width: 640px; margin: 0 auto; padding: 12px 16px calc(32px + env(safe-area-inset-bottom)); min-height: 100vh; }
+header.bar { display: flex; align-items: center; gap: 8px; min-height: 48px; margin-bottom: 8px; }
+header.bar h1 { font-size: 17px; font-weight: 600; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+h2 { font-size: 22px; line-height: 1.3; margin: 8px 0 12px; font-weight: 650; }
+h3 { font-size: 15px; margin: 20px 0 8px; color: var(--muted); font-weight: 600; text-transform: none; }
+p { margin: 0 0 12px; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+.big-q { font-size: 21px; line-height: 1.4; font-weight: 600; margin: 4px 0 12px; }
+.answer { font-size: 18px; line-height: 1.5; white-space: pre-wrap; }
+button, .btn { font: inherit; color: inherit; cursor: pointer; }
+.btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 54px; padding: 12px 16px;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--card); font-size: 17px; font-weight: 600; text-align: center; text-decoration: none; }
+.btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.ghost { background: transparent; }
+.btn.small { min-height: 44px; font-size: 15px; width: auto; padding: 8px 14px; }
+.icon-btn { min-width: 44px; min-height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 18px; }
+.stack { display: grid; gap: 10px; }
+.row { display: flex; gap: 10px; }
+.row > * { flex: 1; }
+.menu-btn { display: block; width: 100%; text-align: left; padding: 14px 16px; min-height: 64px; border-radius: 16px; border: 1px solid var(--line); background: var(--card); }
+.menu-btn b { display: block; font-size: 18px; }
+.menu-btn span { display: block; font-size: 14px; color: var(--muted); margin-top: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 13px; border: 1px solid var(--line); background: var(--soft); color: var(--fg); }
+.chip.flash { color: var(--flash); border-color: var(--flash); background: var(--warn-bg); }
+.chip.unsure { color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.rate { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.rate button { min-height: 64px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); font-size: 15px; font-weight: 600; padding: 6px 4px; }
+.rate button small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.rate .again { color: var(--bad); } .rate .hard { color: var(--warn); } .rate .good { color: var(--good); } .rate .easy { color: var(--accent); }
+.opt { display: block; width: 100%; text-align: left; min-height: 56px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); font-size: 17px; }
+.opt.picked { border-color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent); }
+.opt.right { border-color: var(--good); background: var(--good-bg); }
+.opt.wrong { border-color: var(--bad); background: var(--bad-bg); }
+.note { border-radius: 14px; padding: 12px 14px; margin: 12px 0; border: 1px solid var(--line); background: var(--soft); }
+.note.bad { border-color: var(--bad); background: var(--bad-bg); }
+.note.good { border-color: var(--good); background: var(--good-bg); }
+.note.flash { border-color: var(--flash); background: var(--warn-bg); }
+textarea, input[type=date], select { width: 100%; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+textarea { min-height: 110px; resize: vertical; }
+label.check { display: flex; gap: 12px; align-items: flex-start; padding: 12px; min-height: 52px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); cursor: pointer; }
+label.check input { width: 24px; height: 24px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+label.check.on { border-color: var(--good); background: var(--good-bg); }
+.meter { height: 8px; border-radius: 99px; background: var(--soft); overflow: hidden; }
+.meter > i { display: block; height: 100%; background: var(--accent); }
+.big-num { font-size: 44px; font-weight: 700; line-height: 1; }
+.tickets { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
+.tk { min-height: 56px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-weight: 600; font-size: 16px; padding: 4px; }
+.tk small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
+.tk.done { border-color: var(--good); }
+.tk.flashy { box-shadow: inset 0 -3px 0 var(--flash); }
+.list-row { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 12px 14px; min-height: 56px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.list-row .n { font-weight: 700; min-width: 34px; }
+.list-row .t { flex: 1; font-size: 15px; }
+.list-row .p { font-size: 14px; color: var(--muted); min-width: 44px; text-align: right; }
+.switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; min-height: 56px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); width: 100%; text-align: left; }
+.switch .knob { width: 46px; height: 28px; border-radius: 99px; background: var(--line); position: relative; flex: none; }
+.switch .knob::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--card); }
+.switch.on .knob { background: var(--flash); }
+.switch.on .knob::after { left: 21px; }
+ul.points { margin: 0; padding-left: 20px; } ul.points li { margin: 4px 0; }
+.day { border-left: 4px solid var(--line); }
+.day.today { border-left-color: var(--accent); }
+.kbd-hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
+.hidden { display: none !important; }
+@media (hover: none) { .kbd-hint { display: none; } }
+</style>
+</head>
+<body>
+<div id="app" aria-live="polite"></div>
+<noscript>Для работы тренажёра нужен JavaScript.</noscript>
+<script type="application/json" id="deck-data">__DECK_JSON__</script>
+<script>
+"use strict";
+(function () {
+// ---------------------------------------------------------------------------------------------
+// Данные колоды
+// ---------------------------------------------------------------------------------------------
+const DECK = JSON.parse(document.getElementById("deck-data").textContent);
+const TOPICS = DECK.topics;
+const BY_N = new Map(TOPICS.map(t => [t.n, t]));
+const CARDS = [];
+TOPICS.forEach(t => t.cards.forEach(c => CARDS.push(Object.assign({ n: t.n, kind: "card" }, c))));
+const PRETESTS = [];
+TOPICS.forEach(t => t.pretest.forEach(p => PRETESTS.push(Object.assign({ n: t.n, kind: "pre" }, p))));
+const ITEM = new Map();
+CARDS.forEach(c => ITEM.set(c.id, c));
+PRETESTS.forEach(p => ITEM.set(p.id, p));
+const CHANGES = new Map((DECK.changes || []).map(c => [c.id, c]));
+const MIN = 60 * 1000, DAY = 24 * 60 * MIN;
+
+// ---------------------------------------------------------------------------------------------
+// Хранилище (localStorage; если недоступно — в памяти с предупреждением)
+// ---------------------------------------------------------------------------------------------
+const STORE_KEY = "dg-trainer:" + DECK.deck_id + ":v1";
+let storageOk = true;
+function loadState() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch (e) { storageOk = false; }
+  s = s || {};
+  s.srs = s.srs || {}; s.pre = s.pre || {}; s.sim = s.sim || {}; s.daily = s.daily || {};
+  s.settings = Object.assign({ newPerDay: 50, onlyFlash: false, theme: "auto", start: null, examDate: null }, s.settings || {});
+  if (!s.settings.start) s.settings.start = isoDay(new Date());
+  if (!s.settings.examDate) s.settings.examDate = isoDay(addDays(new Date(s.settings.start + "T00:00:00"), (DECK.exam && DECK.exam.default_days) || 7));
+  return s;
+}
+function save(fromCloud) {
+  if (!fromCloud) S.updatedAt = Date.now();
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { storageOk = false; }
+  if (!fromCloud) cloudPush();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Синхронизация через аккаунт (только когда страница открыта онлайн и просмотрщик даёт хранилище).
+// Офлайн (file://) window.claude нет — всё работает на localStorage, как раньше.
+// Один документ на колоду в личной папке пользователя; побеждает более свежий updatedAt.
+// ---------------------------------------------------------------------------------------------
+const cloud = { ref: null, status: "off", busy: false, again: false, timer: null };
+function cloudPush() {
+  if (!cloud.ref) return;
+  clearTimeout(cloud.timer);
+  cloud.timer = setTimeout(cloudWrite, 1500);
+}
+async function cloudWrite() {
+  if (!cloud.ref) return;
+  if (cloud.busy) { cloud.again = true; return; }
+  cloud.busy = true;
+  try { await cloud.ref.set(JSON.parse(JSON.stringify(S))); cloud.status = "ok"; }
+  catch (e) { cloud.status = "error"; }
+  cloud.busy = false;
+  if (cloud.again) { cloud.again = false; cloudWrite(); }
+}
+async function initCloud() {
+  if (!window.claude || typeof window.claude.use !== "function") return;
+  try {
+    const db = await window.claude.use("db"), user = await window.claude.use("user");
+    if (!db || !user) return;
+    const id = await user.id();
+    if (!id) return;
+    const ref = db.collection("data/users/" + id).doc(DECK.deck_id);
+    cloud.status = "loading";
+    const snap = await Promise.race([ref.get(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000))]);
+    if (snap.metadata && snap.metadata.fromCache && !snap.exists) { cloud.status = "error"; return; }
+    cloud.ref = ref;
+    const remote = snap.exists ? snap.data() : null;
+    if (remote && remote.srs && (remote.updatedAt || 0) > (S.updatedAt || 0)) {
+      S = Object.assign(loadState(), JSON.parse(JSON.stringify(remote)));
+      save(true); applyTheme(); cloud.status = "ok"; route();
+    } else {
+      cloud.status = "ok"; cloudWrite();
+      if (location.hash === "" || location.hash === "#home") route();
+    }
+  } catch (e) { cloud.status = "error"; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && cloud.timer) { clearTimeout(cloud.timer); cloud.timer = null; cloudWrite(); }
+});
+function isoDay(d) { const z = new Date(d.getTime() - d.getTimezoneOffset() * MIN); return z.toISOString().slice(0, 10); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function dayDiff(a, b) { return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / DAY); }
+let S = loadState();
+save(true);
+
+// ---------------------------------------------------------------------------------------------
+// FSRS-5 (стандартные веса). Повторение: стабильность S (дни), сложность D (1..10), состояния 0 новая / 1 заучивание / 2 повторение / 3 переучивание.
+// ---------------------------------------------------------------------------------------------
+const W = [0.40255, 1.18385, 3.173, 15.69105, 7.1949, 0.5345, 1.4604, 0.0046, 1.54575, 0.1192, 1.01925, 1.9395, 0.11, 0.29605, 2.2698, 0.2315, 2.9898, 0.51655, 0.6621];
+const DECAY = -0.5, FACTOR = 19 / 81, RETENTION = 0.9;
+const clampD = d => Math.min(10, Math.max(1, d));
+const initS = g => Math.max(0.1, W[g - 1]);
+const initD = g => clampD(W[4] - Math.exp(W[5] * (g - 1)) + 1);
+const retr = (t, s) => Math.pow(1 + FACTOR * t / s, DECAY);
+function nextD(d, g) { const d2 = d - W[6] * (g - 3); return clampD(W[7] * initD(4) + (1 - W[7]) * d2); }
+function recallS(d, s, r, g) {
+  const hard = g === 2 ? W[15] : 1, easy = g === 4 ? W[16] : 1;
+  return s * (Math.exp(W[8]) * (11 - d) * Math.pow(s, -W[9]) * (Math.exp(W[10] * (1 - r)) - 1) * hard * easy + 1);
+}
+function forgetS(d, s, r) { return Math.min(s, W[11] * Math.pow(d, -W[12]) * (Math.pow(s + 1, W[13]) - 1) * Math.exp(W[14] * (1 - r))); }
+function shortS(s, g) { return s * Math.exp(W[17] * (g - 3 + W[18])); }
+function daysToExam() { return dayDiff(isoDay(new Date()), S.settings.examDate); }
+function intervalDays(s) {
+  let ivl = Math.max(1, Math.round(s / FACTOR * (Math.pow(RETENTION, 1 / DECAY) - 1)));
+  const left = daysToExam();
+  if (left >= 2) ivl = Math.min(ivl, left - 1);       // до экзамена карточка ещё раз попадётся
+  return Math.min(ivl, 365);
+}
+// Возвращает новое состояние карточки после оценки g (1 Снова, 2 Трудно, 3 Хорошо, 4 Легко)
+function schedule(rec, g, now) {
+  rec = Object.assign({ state: 0, s: 0, d: 0, due: 0, last: 0, reps: 0, lapses: 0, step: 0 }, rec || {});
+  const r = { ...rec };
+  const elapsed = rec.last ? (now - rec.last) / DAY : 0;
+  if (rec.state === 0) { r.s = initS(g); r.d = initD(g); }
+  else if (elapsed < 1) { r.s = shortS(rec.s, g); r.d = nextD(rec.d, g); }
+  else {
+    const R = retr(elapsed, rec.s);
+    r.d = nextD(rec.d, g);
+    r.s = g === 1 ? forgetS(rec.d, rec.s, R) : recallS(rec.d, rec.s, R, g);
+  }
+  r.s = Math.max(0.1, r.s);
+  r.reps = rec.reps + 1; r.last = now;
+  const learning = rec.state !== 2;
+  if (g === 1) {
+    if (rec.state === 2) r.lapses = rec.lapses + 1;
+    r.state = rec.state === 2 || rec.state === 3 ? 3 : 1; r.step = 0; r.due = now + (rec.state === 2 ? 10 : 1) * MIN;
+  } else if (learning && g === 2) {
+    r.state = rec.state === 3 ? 3 : 1; r.due = now + 5 * MIN;
+  } else if (learning && g === 3 && rec.step === 0 && rec.state !== 3) {
+    r.state = 1; r.step = 1; r.due = now + 10 * MIN;
+  } else {
+    r.state = 2; r.step = 0; r.due = now + intervalDays(r.s) * DAY;
+  }
+  return r;
+}
+function previewLabel(rec, g, now) {
+  const ms = schedule(rec, g, now).due - now;
+  if (ms < 60 * MIN) return Math.max(1, Math.round(ms / MIN)) + " мин";
+  if (ms < DAY) return Math.round(ms / 60 / MIN) + " ч";
+  return Math.round(ms / DAY) + " дн";
+}
+function retrievability(rec, now) { return rec && rec.state === 2 && rec.last ? retr((now - rec.last) / DAY, rec.s) : 0; }
+
+// ---------------------------------------------------------------------------------------------
+// Готовность: половина — карточки билета (выучены и держатся), половина — последняя самопроверка ответа билета
+// ---------------------------------------------------------------------------------------------
+function cardKnowledge(id, now) {
+  const rec = S.srs[id];
+  if (!rec || rec.state === 0) return 0;
+  if (rec.state === 2) return retrievability(rec, now) >= 0.85 ? 1 : 0.6;
+  return 0.3;
+}
+function ticketReadiness(n, now = Date.now()) {
+  const t = BY_N.get(n);
+  const cards = t.cards.length ? t.cards.reduce((a, c) => a + cardKnowledge(c.id, now), 0) / t.cards.length : 0;
+  const hist = S.sim[n] || [];
+  const sim = hist.length ? hist[hist.length - 1].score : 0;
+  return { cards, sim, simDone: hist.length > 0, total: 0.5 * cards + 0.5 * sim };
+}
+function overallReadiness(onlyFlash) {
+  const now = Date.now();
+  const ts = TOPICS.filter(t => !onlyFlash || (t.changes || []).length);
+  return ts.length ? ts.reduce((a, t) => a + ticketReadiness(t.n, now).total, 0) / ts.length : 0;
+}
+const pct = x => Math.round(100 * x) + "%";
+
+// ---------------------------------------------------------------------------------------------
+// Мини-DOM: текст колоды вставляется только через textContent
+// ---------------------------------------------------------------------------------------------
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  kids.flat(2).forEach(c => { if (c != null && c !== false) e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+  return e;
+}
+const app = document.getElementById("app");
+function render(...nodes) { app.replaceChildren(...nodes.flat(2).filter(n => n != null && n !== false)); window.scrollTo(0, 0); }
+function bar(title, back = "#home") {
+  return el("header", { class: "bar" },
+    back ? el("button", { class: "icon-btn", "aria-label": "Назад", onclick: () => go(back) }, "←") : null,
+    el("h1", { text: title }),
+    el("button", { class: "icon-btn", "aria-label": "Главная", onclick: () => go("#home") }, "⌂"));
+}
+function flagChips(item) {
+  const fl = item.flags || [];
+  return el("div", { class: "chips" },
+    el("span", { class: "chip", text: "Билет " + item.n }),
+    fl.includes("⚡") || item.change ? el("span", { class: "chip flash", text: "⚡ изменение" }) : null,
+    fl.includes("❓") ? el("span", { class: "chip unsure", text: "❓ не сверено" }) : null);
+}
+function meter(x) { return el("div", { class: "meter" }, el("i", { style: "width:" + Math.round(100 * x) + "%" })); }
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+let keyHandler = null;
+document.addEventListener("keydown", e => { if (keyHandler && !/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)) keyHandler(e); });
+
+// ---------------------------------------------------------------------------------------------
+// Главная
+// ---------------------------------------------------------------------------------------------
+function todayPlanDay() {
+  const d = dayDiff(S.settings.start, isoDay(new Date())) + 1;
+  return Math.min(7, Math.max(1, d));
+}
+function planTickets(day) {
+  const p = (DECK.plan || []).find(x => x.day === day);
+  if (!p) return [];
+  return p.tickets === "all" ? TOPICS.map(t => t.n) : p.tickets;
+}
+function counts() {
+  const now = Date.now(), f = S.settings.onlyFlash;
+  let due = 0, fresh = 0;
+  for (const c of CARDS) {
+    if (f && !(c.flags || []).includes("⚡")) continue;
+    const r = S.srs[c.id];
+    if (!r || r.state === 0) fresh++; else if (r.due <= now) due++;
+  }
+  for (const p of PRETESTS) { const r = S.srs[p.id]; if (r && r.state !== 0 && r.due <= now && (!f || p.change)) due++; }
+  return { due, fresh, newLeft: Math.max(0, S.settings.newPerDay - newToday()) };
+}
+function newToday() { return (S.daily[isoDay(new Date())] || {}).fresh || 0; }
+
+function viewHome() {
+  keyHandler = null;
+  const c = counts();
+  const left = daysToExam();
+  const pre = PRETESTS.filter(p => S.pre[p.id]).length;
+  const simDone = TOPICS.filter(t => (S.sim[t.n] || []).length).length;
+  const day = todayPlanDay();
+  const dayT = planTickets(day);
+  const flash = S.settings.onlyFlash;
+  render(
+    el("header", { class: "bar" }, el("h1", { text: DECK.subject + " · подготовка" }),
+      el("button", { class: "icon-btn", "aria-label": "Настройки", onclick: () => go("#settings") }, "⚙")),
+    storageOk || cloud.status === "ok" ? null : el("div", { class: "note bad", text: "Браузер не даёт сохранять прогресс: он пропадёт после закрытия страницы." }),
+    cloud.status === "ok" ? el("p", { class: "muted small", text: "Прогресс сохраняется в вашем аккаунте и доступен на других устройствах." }) : null,
+    el("div", { class: "panel" },
+      el("div", { class: "muted small", text: left > 0 ? "До экзамена " + left + " " + plural(left, "день", "дня", "дней") : left === 0 ? "Экзамен сегодня" : "Дата экзамена прошла — измените её в настройках" }),
+      el("div", { class: "row", style: "align-items:flex-end;margin-top:8px" },
+        el("div", { style: "flex:2" }, el("div", { class: "big-num", text: pct(overallReadiness(flash)) }), el("div", { class: "muted small", text: flash ? "готовность по билетам с ⚡" : "готовность по всем 44 билетам" })),
+        el("div", { class: "small muted", style: "text-align:right" }, "⚡ изменения: " + pct(overallReadiness(true)))),
+      el("div", { style: "margin-top:10px" }, meter(overallReadiness(flash)))),
+    el("button", { class: "switch" + (flash ? " on" : ""), role: "switch", "aria-checked": String(flash), onclick: () => { S.settings.onlyFlash = !flash; save(); viewHome(); } },
+      el("span", {}, el("b", { text: "Только ⚡ изменения" }), el("div", { class: "muted small", text: "Карточки, претест и симулятор — только то, что изменилось после 2018 г." })),
+      el("span", { class: "knob" })),
+    el("h3", { text: "Сегодня — день " + day + " из 7" }),
+    el("button", { class: "menu-btn", onclick: () => go("#plan") },
+      el("b", { text: day === 7 ? "Прогон всех билетов" : "Билеты " + dayT[0] + "–" + dayT[dayT.length - 1] }),
+      el("span", { text: ((DECK.plan || []).find(x => x.day === day) || {}).todo || "" })),
+    el("h3", { text: "Режимы" }),
+    el("div", { class: "stack" },
+      el("button", { class: "menu-btn", onclick: () => go("#cards") }, el("b", { text: "Карточки" }),
+        el("span", { text: "к повторению: " + c.due + " · новых сегодня: " + Math.min(c.newLeft, c.fresh) })),
+      el("button", { class: "menu-btn", onclick: () => go("#pretest") }, el("b", { text: "Претест" }),
+        el("span", { text: "сначала угадать, потом узнать · пройдено " + pre + " из " + PRETESTS.length })),
+      el("button", { class: "menu-btn", onclick: () => go("#sim") }, el("b", { text: "Экзамен-симулятор" }),
+        el("span", { text: "случайный билет, ответ и самопроверка по тезисам · отвечено " + simDone + " из " + TOPICS.length })),
+      el("button", { class: "menu-btn", onclick: () => go("#plan") }, el("b", { text: "План на 7 дней" }),
+        el("span", { text: "какие билеты в какой день и готовность по каждому" })),
+      el("button", { class: "menu-btn", onclick: () => go("#changes") }, el("b", { text: "Что изменилось ⚡" }),
+        el("span", { text: CHANGES.size + " изменений после учебника 2018 г." }))),
+    el("p", { class: "muted small", style: "margin-top:16px", text: "Прогресс хранится только в этом браузере. Перенести его на другое устройство — в настройках." }));
+}
+function plural(n, a, b, c) { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; }
+
+// ---------------------------------------------------------------------------------------------
+// Карточки (FSRS)
+// ---------------------------------------------------------------------------------------------
+let session = null;
+function buildQueue(ticket) {
+  const now = Date.now(), f = S.settings.onlyFlash && !ticket;
+  const inScope = it => (ticket ? it.n === ticket : true) && (!f || (it.kind === "card" ? (it.flags || []).includes("⚡") : !!it.change));
+  const due = [], soon = [], fresh = [];
+  for (const it of [...CARDS, ...PRETESTS]) {
+    if (!inScope(it)) continue;
+    const r = S.srs[it.id];
+    if (!r || r.state === 0) { if (it.kind === "card") fresh.push(it); continue; }
+    if (r.due <= now) due.push(it); else if (r.state !== 2 && r.due - now < 20 * MIN) soon.push(it);
+  }
+  due.sort((a, b) => (S.srs[b.id].confErr ? 1 : 0) - (S.srs[a.id].confErr ? 1 : 0) || S.srs[a.id].due - S.srs[b.id].due);
+  soon.sort((a, b) => S.srs[a.id].due - S.srs[b.id].due);
+  const today = new Set(planTickets(todayPlanDay()));
+  fresh.sort((a, b) => (today.has(b.n) ? 1 : 0) - (today.has(a.n) ? 1 : 0) || a.n - b.n);
+  const freshLimit = ticket ? fresh.length : Math.max(0, S.settings.newPerDay - newToday());
+  return { due, soon, fresh: fresh.slice(0, freshLimit) };
+}
+function nextItem(ticket) {
+  const q = buildQueue(ticket);
+  return q.due[0] || q.fresh[0] || q.soon[0] || null;
+}
+function viewCards(ticket) {
+  session = session && session.ticket === ticket ? session : { ticket, done: 0, again: 0 };
+  const it = nextItem(ticket);
+  if (!it) return viewCardsDone(ticket);
+  const q = buildQueue(ticket);
+  const rec = S.srs[it.id];
+  const isNew = !rec || rec.state === 0;
+  const front = it.kind === "card" ? it.text : it.q;
+  const back = (it.kind === "card" ? it.translation : it.correct).replace(/\[\[(.+?)\]\]|\*\*(.+?)\*\*/gs, (m, a, b) => a || b);
+  const answerBox = el("div", { class: "panel hidden" });
+  const showBtn = el("button", { class: "btn primary", onclick: reveal }, "Показать ответ");
+  const rateRow = el("div", { class: "rate hidden" });
+  const now = Date.now();
+  [["Снова", "again", 1], ["Трудно", "hard", 2], ["Хорошо", "good", 3], ["Легко", "easy", 4]].forEach(([label, cls, g]) =>
+    rateRow.appendChild(el("button", { class: cls, onclick: () => rate(g) }, label, el("small", { text: previewLabel(rec, g, now) }))));
+  answerBox.append(...[
+    el("div", { class: "answer", text: back }),
+    it.kind === "card" && it.key_points && it.key_points.length ? el("div", { style: "margin-top:10px" },
+      el("div", { class: "muted small", text: "Ключевые пункты:" }),
+      el("ul", { class: "points" }, it.key_points.map(k => el("li", { text: k.text })))) : null,
+    it.kind === "pre" && it.why ? el("p", { class: "muted small", style: "margin-top:10px", text: it.why }) : null,
+    it.change && CHANGES.get(it.change) ? changeNote(CHANGES.get(it.change)) : null].filter(Boolean));
+  function reveal() { showBtn.classList.add("hidden"); answerBox.classList.remove("hidden"); rateRow.classList.remove("hidden"); }
+  function rate(g) {
+    const t = Date.now();
+    const r = schedule(S.srs[it.id], g, t);
+    if (S.srs[it.id] && S.srs[it.id].confErr && g >= 3) r.confErr = false; else if (S.srs[it.id]) r.confErr = S.srs[it.id].confErr;
+    S.srs[it.id] = r;
+    if (isNew) { const k = isoDay(new Date()); S.daily[k] = S.daily[k] || {}; S.daily[k].fresh = (S.daily[k].fresh || 0) + 1; }
+    session.done++; if (g === 1) session.again++;
+    save(); viewCards(ticket);
+  }
+  keyHandler = e => {
+    if (e.key === " " || e.key === "Enter") { if (!showBtn.classList.contains("hidden")) { e.preventDefault(); reveal(); } }
+    else if (/^[1-4]$/.test(e.key) && !rateRow.classList.contains("hidden")) rate(+e.key);
+  };
+  render(
+    bar(ticket ? "Карточки · билет " + ticket : "Карточки" + (S.settings.onlyFlash ? " · только ⚡" : "")),
+    el("div", { class: "muted small", style: "margin-bottom:8px", text: "к повторению " + q.due.length + " · новых " + q.fresh.length + (session.done ? " · ответов " + session.done : "") }),
+    el("div", { class: "panel" },
+      flagChips(it),
+      isNew ? el("div", { class: "muted small", text: "новая карточка" }) : rec.confErr ? el("div", { class: "small", style: "color:var(--bad)", text: "ошибка с уверенностью — повторяем раньше" }) : null,
+      el("div", { class: "big-q", text: front }),
+      it.secondary_text && it.secondary_text !== "Билет " + it.n ? el("div", { class: "muted small", text: it.secondary_text }) : null),
+    answerBox,
+    showBtn, rateRow,
+    el("div", { class: "kbd-hint", text: "Пробел — ответ, 1–4 — оценка" }));
+}
+function viewCardsDone(ticket) {
+  keyHandler = null;
+  const q = buildQueue(ticket);
+  let nextDue = Infinity;
+  for (const it of [...CARDS, ...PRETESTS]) { const r = S.srs[it.id]; if (r && r.state !== 0 && (!ticket || it.n === ticket)) nextDue = Math.min(nextDue, r.due); }
+  const done = session ? session.done : 0;
+  render(bar(ticket ? "Карточки · билет " + ticket : "Карточки"),
+    el("div", { class: "panel" },
+      el("h2", { text: "На сейчас всё" }),
+      el("p", { text: done ? "Ответов за подход: " + done + (session.again ? ", из них «Снова»: " + session.again : "") + "." : "Карточек к повторению сейчас нет." }),
+      !ticket && q.fresh.length === 0 && newToday() >= S.settings.newPerDay ? el("p", { class: "muted", text: "Дневная норма новых карточек выполнена (" + S.settings.newPerDay + "). Её можно поднять в настройках." }) : null,
+      isFinite(nextDue) ? el("p", { class: "muted", text: "Следующее повторение: " + new Date(nextDue).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) }) : null),
+    el("div", { class: "stack" },
+      el("button", { class: "btn primary", onclick: () => go("#sim") }, "Ответить билет в симуляторе"),
+      !ticket && newToday() >= S.settings.newPerDay ? el("button", { class: "btn", onclick: () => { S.settings.newPerDay += 20; save(); session = null; viewCards(ticket); } }, "Ещё 20 новых карточек") : null,
+      el("button", { class: "btn ghost", onclick: () => go("#home") }, "На главную")));
+}
+function changeNote(ch) {
+  return el("div", { class: "note flash" },
+    el("div", { class: "small", style: "font-weight:600", text: "⚡ " + ch.what }),
+    el("div", { class: "small", text: "Было: " + ch.before }),
+    el("div", { class: "small", text: "Сейчас: " + ch.now }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Претест: сначала своя догадка, потом варианты и уверенность, потом разбор
+// ---------------------------------------------------------------------------------------------
+function pretestPool() { return PRETESTS.filter(p => !S.settings.onlyFlash || p.change); }
+function shuffled(p) {
+  const opts = [p.correct, ...p.wrong];
+  let seed = 0; for (const ch of p.id) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  for (let i = opts.length - 1; i > 0; i--) { seed = (seed * 1103515245 + 12345) >>> 0; const j = seed % (i + 1); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+  return opts;
+}
+function viewPretestList() {
+  keyHandler = null;
+  const pool = pretestPool();
+  const firstOpen = pool.find(p => !S.pre[p.id]);
+  const confErr = pool.filter(p => S.pre[p.id] && !S.pre[p.id].correct && S.pre[p.id].confident);
+  render(bar("Претест" + (S.settings.onlyFlash ? " · только ⚡" : "")),
+    el("p", { class: "muted", text: "Сначала напишите свою догадку, потом выберите вариант и отметьте уверенность. Ошибки с уверенностью вернутся раньше остальных." }),
+    firstOpen ? el("button", { class: "btn primary", onclick: () => go("#pretest/" + firstOpen.id) }, "Начать: билет " + firstOpen.n) : el("div", { class: "note good", text: "Все вопросы претеста пройдены." }),
+    confErr.length ? el("div", { class: "note bad" }, el("b", { text: "Ошибки с уверенностью: " + confErr.length }),
+      el("div", { class: "small", text: "Самое ценное для запоминания — они уже стоят первыми в карточках." })) : null,
+    el("h3", { text: "Все вопросы" }),
+    el("div", { class: "stack" }, pool.map(p => {
+      const r = S.pre[p.id];
+      return el("button", { class: "list-row", onclick: () => go("#pretest/" + p.id) },
+        el("span", { class: "n", text: p.n }), el("span", { class: "t", text: p.q }),
+        el("span", { class: "p", text: !r ? "—" : r.correct ? (r.confident ? "✓" : "✓?") : (r.confident ? "✗!" : "✗") }));
+    })));
+}
+function viewPretest(id) {
+  const p = ITEM.get(id);
+  if (!p || p.kind !== "pre") return go("#pretest");
+  const st = { guess: "", choice: null };
+  stepGuess();
+  function head() { return [bar("Претест · билет " + p.n, "#pretest"), el("div", { class: "panel" }, flagChips(p), el("div", { class: "big-q", text: p.q }))]; }
+  function stepGuess() {
+    const ta = el("textarea", { placeholder: "Ваш ответ своими словами — даже если не уверены", "aria-label": "Ваша догадка" });
+    const next = el("button", { class: "btn primary", disabled: true, onclick: () => { st.guess = ta.value.trim(); stepChoose(); } }, "Дальше — к вариантам");
+    ta.addEventListener("input", () => { next.disabled = !ta.value.trim(); });
+    keyHandler = null;
+    render(head(), el("p", { class: "muted small", text: "Шаг 1 из 3. Сначала своя версия: попытка вспомнить сама по себе помогает запомнить." }), ta,
+      el("div", { class: "stack", style: "margin-top:10px" }, next,
+        el("button", { class: "btn ghost", onclick: () => { st.guess = "не знаю"; stepChoose(); } }, "Не знаю — показать варианты")));
+    setTimeout(() => ta.focus(), 0);
+  }
+  function stepChoose() {
+    const opts = shuffled(p);
+    const btns = opts.map(o => el("button", { class: "opt", onclick: () => { st.choice = o; btns.forEach(b => b.classList.toggle("picked", b.textContent === o)); conf.forEach(b => b.disabled = false); } }, o));
+    const conf = [el("button", { class: "btn", disabled: true, onclick: () => finish(true) }, "Уверен"), el("button", { class: "btn", disabled: true, onclick: () => finish(false) }, "Не уверен")];
+    keyHandler = null;
+    render(head(), el("p", { class: "muted small", text: "Шаг 2 из 3. Ваша версия: «" + st.guess + "». Выберите вариант и отметьте, насколько уверены." }),
+      el("div", { class: "stack" }, btns), el("div", { class: "row", style: "margin-top:12px" }, conf));
+  }
+  function finish(confident) {
+    const correct = st.choice === p.correct;
+    S.pre[p.id] = { guess: st.guess, choice: st.choice, confident, correct, at: Date.now() };
+    // Расписание вопроса: ошибка с уверенностью — раньше всех и «тяжелее»; верно, но наугад — «Трудно»
+    const g = correct ? (confident ? 3 : 2) : 1;
+    const r = schedule(S.srs[p.id], g, Date.now());
+    if (!correct && confident) { r.confErr = true; r.d = clampD(r.d + 1); r.due = Date.now() + MIN; }
+    S.srs[p.id] = r;
+    save();
+    const opts = shuffled(p);
+    const next = pretestPool().find(x => !S.pre[x.id] && x.id !== p.id);
+    const ch = p.change && CHANGES.get(p.change);
+    keyHandler = null;
+    render(head(),
+      el("div", { class: "stack" }, opts.map(o => el("div", { class: "opt" + (o === p.correct ? " right" : o === st.choice ? " wrong" : "") }, o))),
+      correct ? el("div", { class: "note good", text: confident ? "Верно и уверенно." : "Верно, хотя и не уверенно — вопрос вернётся, чтобы закрепить." })
+        : confident ? el("div", { class: "note bad" }, el("b", { text: "Ошибка с уверенностью." }), el("div", { class: "small", text: "Такие ошибки после разбора запоминаются лучше всего. Вопрос вернётся в карточках через минуту и будет первым." }))
+        : el("div", { class: "note", text: "Не угадали — это нормально до изучения. Вопрос вернётся в карточках." }),
+      p.why ? el("p", { text: p.why }) : null,
+      ch ? changeNote(ch) : null,
+      el("p", { class: "muted small", text: "Ваша догадка: «" + st.guess + "»" }),
+      el("div", { class: "stack" },
+        next ? el("button", { class: "btn primary", onclick: () => go("#pretest/" + next.id) }, "Следующий вопрос") : el("button", { class: "btn primary", onclick: () => go("#pretest") }, "К списку"),
+        el("button", { class: "btn ghost", onclick: () => go("#ticket/" + p.n) }, "Открыть билет " + p.n)));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Экзамен-симулятор: билет → ответ вслух или текстом → отметить названные тезисы
+// ---------------------------------------------------------------------------------------------
+const STOP = new Set("и в во на с со к по о об от до за из у не ни но а или же ли что как это то при для без под над через его её их ее также только все всех".split(" "));
+function stems(text) {
+  return (text.toLowerCase().replace(/ё/g, "е").match(/[a-zа-я0-9]+/g) || [])
+    .filter(w => !STOP.has(w) && (w.length > 2 || /\d/.test(w)))
+    .map(w => /\d/.test(w) ? w : w.slice(0, Math.max(4, Math.min(6, w.length - 2))));
+}
+function thesisFound(o, answer) {
+  const have = new Set(stems(answer));
+  return [o.text, ...(o.variants || [])].some(v => { const s = stems(v); return s.length && s.filter(x => have.has(x)).length / s.length >= 0.6; });
+}
+function simPool() { return TOPICS.filter(t => !S.settings.onlyFlash || (t.changes || []).length); }
+function drawTicket(weak) {
+  const pool = simPool();
+  if (!weak) return pool[Math.floor(Math.random() * pool.length)].n;
+  const now = Date.now();
+  const w = pool.map(t => Math.pow(1.05 - ticketReadiness(t.n, now).total, 2));
+  let x = Math.random() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < pool.length; i++) { x -= w[i]; if (x <= 0) return pool[i].n; }
+  return pool[pool.length - 1].n;
+}
+function viewSimHome() {
+  keyHandler = null;
+  const now = Date.now();
+  const pool = simPool();
+  render(bar("Экзамен-симулятор" + (S.settings.onlyFlash ? " · ⚡" : "")),
+    el("p", { class: "muted", text: "Тяните билет, отвечайте вслух (как на зачёте, около 2 минут) или пишите, затем честно отметьте, какие тезисы назвали." }),
+    el("div", { class: "stack" },
+      el("button", { class: "btn primary", onclick: () => go("#sim/" + drawTicket(false)) }, "Случайный билет"),
+      el("button", { class: "btn", onclick: () => go("#sim/" + drawTicket(true)) }, "Билет из слабых")),
+    el("h3", { text: "Или выберите билет" }),
+    el("div", { class: "tickets" }, pool.map(t => {
+      const r = ticketReadiness(t.n, now);
+      return el("button", { class: "tk" + (r.simDone ? " done" : "") + ((t.changes || []).length ? " flashy" : ""), onclick: () => go("#sim/" + t.n), "aria-label": "Билет " + t.n },
+        String(t.n), el("small", { text: pct(r.total) }));
+    })),
+    el("p", { class: "muted small", style: "margin-top:12px", text: "Процент — готовность билета: половина — карточки билета, половина — последняя самопроверка. Жёлтая черта — в билете есть изменения ⚡." }));
+}
+function viewSim(n) {
+  const t = BY_N.get(n);
+  if (!t) return go("#sim");
+  const started = Date.now();
+  const timer = el("span", { class: "chip", text: "0:00" });
+  const tick = setInterval(() => {
+    if (!document.body.contains(timer)) return clearInterval(tick);
+    const s = Math.floor((Date.now() - started) / 1000);
+    timer.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }, 1000);
+  const ta = el("textarea", { placeholder: "Можно не писать: ответьте вслух и сразу нажмите «Проверить себя»", "aria-label": "Ваш ответ" });
+  keyHandler = null;
+  render(bar("Билет " + n, "#sim"),
+    el("div", { class: "panel" },
+      el("div", { class: "chips" }, el("span", { class: "chip", text: "Билет " + n }), (t.changes || []).length ? el("span", { class: "chip flash", text: "⚡ есть изменения" }) : null, timer),
+      el("div", { class: "big-q", text: t.title }),
+      el("div", { class: "muted small", text: "Схема: " + (DECK.answer_scheme || "понятие → состав → компетенция → изменения") })),
+    ta,
+    el("div", { class: "stack", style: "margin-top:10px" },
+      el("button", { class: "btn primary", onclick: () => { clearInterval(tick); viewSimCheck(n, ta.value, Math.round((Date.now() - started) / 1000)); } }, "Проверить себя")));
+}
+function viewSimCheck(n, answer, seconds) {
+  const t = BY_N.get(n);
+  const auto = answer.trim() ? t.outline.map(o => thesisFound(o, answer)) : t.outline.map(() => false);
+  const ticked = auto.slice();
+  const score = el("div", { class: "big-num" });
+  const sub = el("div", { class: "muted small" });
+  function upd() {
+    const k = ticked.filter(Boolean).length;
+    score.textContent = pct(k / t.outline.length);
+    sub.textContent = "названо " + k + " из " + t.outline.length + " тезисов";
+  }
+  const rows = t.outline.map((o, i) => {
+    const box = el("input", { type: "checkbox" });
+    box.checked = ticked[i];
+    const lab = el("label", { class: "check" + (ticked[i] ? " on" : "") }, box,
+      el("span", {}, el("span", { text: o.text }), o.variants && o.variants.length ? el("div", { class: "muted small", text: "или: " + o.variants.join("; ") }) : null,
+        auto[i] ? el("div", { class: "small", style: "color:var(--good)", text: "найдено в вашем тексте — проверьте" }) : null));
+    box.addEventListener("change", () => { ticked[i] = box.checked; lab.classList.toggle("on", box.checked); upd(); });
+    return lab;
+  });
+  upd();
+  keyHandler = null;
+  render(bar("Самопроверка · билет " + n, "#sim"),
+    el("div", { class: "panel" }, el("div", { class: "big-q", text: t.title }), score, sub,
+      seconds ? el("div", { class: "muted small", text: "время ответа: " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") }) : null),
+    el("p", { class: "muted small", text: "Отметьте тезисы, которые вы назвали (своими словами — тоже считается)." }),
+    el("div", { class: "stack" }, rows),
+    el("div", { class: "stack", style: "margin-top:12px" },
+      el("button", { class: "btn primary", onclick: saveResult }, "Сохранить результат")));
+  function saveResult() {
+    const k = ticked.filter(Boolean).length;
+    (S.sim[n] = S.sim[n] || []).push({ at: Date.now(), score: k / t.outline.length, ticked: ticked.map((x, i) => x ? i : -1).filter(i => i >= 0), seconds });
+    save();
+    const r = ticketReadiness(n);
+    const missed = t.outline.filter((_, i) => !ticked[i]);
+    render(bar("Результат · билет " + n, "#sim"),
+      el("div", { class: "panel" },
+        el("div", { class: "muted small", text: "Готовность билета" }), el("div", { class: "big-num", text: pct(r.total) }),
+        el("div", { class: "small muted", style: "margin-top:6px", text: "самопроверка " + pct(r.sim) + " · карточки билета " + pct(r.cards) }),
+        el("div", { style: "margin-top:10px" }, meter(r.total)),
+        el("div", { class: "small muted", style: "margin-top:10px", text: "Общая готовность: " + pct(overallReadiness(false)) })),
+      missed.length ? el("div", { class: "panel" }, el("div", { class: "small", style: "font-weight:600", text: "Что добавить в ответ:" }),
+        el("ul", { class: "points" }, missed.map(o => el("li", { text: o.text })))) : el("div", { class: "note good", text: "Все тезисы названы." }),
+      el("div", { class: "stack" },
+        el("button", { class: "btn primary", onclick: () => go("#sim/" + drawTicket(true)) }, "Следующий билет"),
+        el("button", { class: "btn", onclick: () => { session = null; go("#cards/" + n); } }, "Карточки этого билета"),
+        el("button", { class: "btn ghost", onclick: () => go("#home") }, "На главную")));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// План, билет, изменения, настройки
+// ---------------------------------------------------------------------------------------------
+function viewPlan() {
+  keyHandler = null;
+  const today = todayPlanDay(), now = Date.now();
+  const start = new Date(S.settings.start + "T00:00:00");
+  render(bar("План на 7 дней"),
+    el("p", { class: "muted small", text: "День 1 — " + start.toLocaleDateString("ru-RU", { day: "numeric", month: "long" }) + ". Экзамен — " + new Date(S.settings.examDate + "T00:00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "long" }) + ". Даты меняются в настройках." }),
+    (DECK.plan || []).map(p => {
+      const ns = p.tickets === "all" ? [] : p.tickets;
+      const date = addDays(start, p.day - 1);
+      const avg = ns.length ? ns.reduce((a, n) => a + ticketReadiness(n, now).total, 0) / ns.length : overallReadiness(false);
+      return el("div", { class: "panel day" + (p.day === today ? " today" : "") },
+        el("div", { class: "row", style: "align-items:baseline" },
+          el("b", { text: "День " + p.day + (p.day === today ? " · сегодня" : "") }),
+          el("span", { class: "muted small", style: "text-align:right", text: date.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "short" }) + " · " + pct(avg) })),
+        el("p", { class: "small", style: "margin-top:6px", text: p.todo }),
+        ns.length ? el("div", { class: "tickets" }, ns.map(n => {
+          const r = ticketReadiness(n, now);
+          return el("button", { class: "tk" + (r.simDone ? " done" : "") + ((BY_N.get(n).changes || []).length ? " flashy" : ""), onclick: () => go("#ticket/" + n), "aria-label": "Билет " + n },
+            String(n), el("small", { text: pct(r.total) }));
+        })) : el("button", { class: "btn", onclick: () => go("#sim") }, "Прогон в симуляторе"));
+    }));
+}
+function viewTicket(n) {
+  const t = BY_N.get(n);
+  if (!t) return go("#plan");
+  keyHandler = null;
+  const r = ticketReadiness(n);
+  const learned = t.cards.filter(c => S.srs[c.id] && S.srs[c.id].state === 2).length;
+  const pre = t.pretest[0];
+  render(bar("Билет " + n, "#plan"),
+    el("div", { class: "panel" },
+      el("div", { class: "big-q", text: t.title }),
+      el("div", { class: "small muted", text: "Готовность " + pct(r.total) + " · карточки: выучено " + learned + " из " + t.cards.length + " · самопроверка: " + (r.simDone ? pct(r.sim) : "ещё не было") }),
+      el("div", { style: "margin-top:8px" }, meter(r.total))),
+    (t.changes || []).map(id => CHANGES.get(id)).filter(Boolean).map(changeNote),
+    el("div", { class: "stack" },
+      el("button", { class: "btn primary", onclick: () => { session = null; go("#cards/" + n); } }, "Карточки билета"),
+      pre ? el("button", { class: "btn", onclick: () => go("#pretest/" + pre.id) }, "Претест") : null,
+      el("button", { class: "btn", onclick: () => go("#sim/" + n) }, "Ответить билет")),
+    el("h3", { text: "Ответ по тезисам" }),
+    el("div", { class: "panel" }, el("ul", { class: "points" }, t.outline.map(o => el("li", { text: o.text })))));
+}
+function viewChanges() {
+  keyHandler = null;
+  render(bar("Что изменилось ⚡"),
+    el("p", { class: "muted", text: "На зачёте говорите по новой редакции и упоминайте, что раньше было иначе." }),
+    el("button", { class: "btn primary", style: "margin-bottom:12px", onclick: () => { S.settings.onlyFlash = true; save(); session = null; go("#cards"); } }, "Карточки только по изменениям"),
+    [...CHANGES.values()].map(ch => {
+      const ns = TOPICS.filter(t => (t.changes || []).includes(ch.id)).map(t => t.n);
+      return el("div", { class: "panel" },
+        el("b", { text: ch.what }),
+        el("p", { class: "small muted", style: "margin:6px 0 0", text: "Было: " + ch.before }),
+        el("p", { class: "small", style: "margin:4px 0 8px", text: "Сейчас: " + ch.now }),
+        ns.length ? el("div", { class: "chips" }, ns.map(n => el("button", { class: "chip", onclick: () => go("#ticket/" + n) }, "Билет " + n))) : null);
+    }));
+}
+function viewSettings() {
+  keyHandler = null;
+  const exam = el("input", { type: "date", value: S.settings.examDate, "aria-label": "Дата экзамена" });
+  const start = el("input", { type: "date", value: S.settings.start, "aria-label": "Первый день плана" });
+  const perDay = el("select", { "aria-label": "Новых карточек в день" }, [20, 35, 50, 70, 100].map(v => el("option", { value: v, selected: v === S.settings.newPerDay, text: String(v) })));
+  const theme = el("select", { "aria-label": "Оформление" }, [["auto", "Как в системе"], ["light", "Светлое"], ["dark", "Тёмное"]].map(([v, l]) => el("option", { value: v, selected: v === S.settings.theme, text: l })));
+  const file = el("input", { type: "file", accept: "application/json", class: "hidden" });
+  const importMsg = el("p", { class: "small", style: "color:var(--bad)", role: "status" });
+  let resetArmed = false;
+  file.addEventListener("change", () => {
+    const f = file.files[0]; if (!f) return;
+    f.text().then(txt => {
+      const data = JSON.parse(txt);
+      if (!data || !data.srs || !data.settings) throw new Error("bad");
+      S = Object.assign(loadState(), data); save(); applyTheme(); go("#home");
+    }).catch(() => { importMsg.textContent = "Не удалось прочитать файл прогресса."; });
+  });
+  render(bar("Настройки"),
+    el("div", { class: "stack" },
+      el("label", {}, el("div", { class: "small muted", text: "Дата экзамена" }), exam),
+      el("label", {}, el("div", { class: "small muted", text: "Первый день плана (день 1)" }), start),
+      el("label", {}, el("div", { class: "small muted", text: "Новых карточек в день (всего " + CARDS.length + ")" }), perDay),
+      el("label", {}, el("div", { class: "small muted", text: "Оформление" }), theme),
+      el("button", { class: "btn primary", onclick: () => {
+        if (exam.value) S.settings.examDate = exam.value;
+        if (start.value) S.settings.start = start.value;
+        S.settings.newPerDay = +perDay.value; S.settings.theme = theme.value; save(); applyTheme(); go("#home");
+      } }, "Сохранить")),
+    el("h3", { text: "Перенос прогресса" }),
+    el("div", { class: "stack" },
+      el("button", { class: "btn", onclick: exportProgress }, "Скачать файл прогресса"),
+      el("button", { class: "btn", onclick: ev => copyProgress(ev.currentTarget) }, "Скопировать прогресс"),
+      el("button", { class: "btn", onclick: () => file.click() }, "Загрузить файл прогресса"), file, importMsg),
+    el("h3", { text: "Сброс" }),
+    el("button", { class: "btn ghost", style: "color:var(--bad)", onclick: ev => {
+      if (!resetArmed) { resetArmed = true; ev.currentTarget.textContent = "Точно стереть весь прогресс? Нажмите ещё раз"; return; }
+      try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+      S = loadState(); save(); go("#home");
+    } }, "Стереть прогресс"),
+    el("p", { class: "muted small", style: "margin-top:16px", text: DECK.title + ". Источник: " + DECK.source + " Колода v" + DECK.version + ": " + CARDS.length + " карточек, " + PRETESTS.length + " вопросов претеста." }));
+}
+function copyProgress(btn) {
+  const done = ok => { btn.textContent = ok ? "Скопировано — вставьте в файл .json" : "Не удалось скопировать"; };
+  try { navigator.clipboard.writeText(JSON.stringify(S)).then(() => done(true), () => done(false)); } catch (e) { done(false); }
+}
+function exportProgress() {
+  const blob = new Blob([JSON.stringify(S)], { type: "application/json" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: DECK.deck_id + "_progress_" + isoDay(new Date()) + ".json" });
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function applyTheme() {
+  if (S.settings.theme === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", S.settings.theme);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Маршруты (#home, #cards, #cards/34, #pretest, #pretest/<id>, #sim, #sim/34, #plan, #ticket/34, #changes, #settings)
+// ---------------------------------------------------------------------------------------------
+function route() {
+  const [name, arg] = (location.hash.replace(/^#/, "") || "home").split("/");
+  const num = arg ? parseInt(arg, 10) : null;
+  if (name !== "cards") session = null;
+  switch (name) {
+    case "cards": return viewCards(num);
+    case "pretest": return arg ? viewPretest(arg) : viewPretestList();
+    case "sim": return num ? viewSim(num) : viewSimHome();
+    case "plan": return viewPlan();
+    case "ticket": return viewTicket(num);
+    case "changes": return viewChanges();
+    case "settings": return viewSettings();
+    default: return viewHome();
+  }
+}
+window.addEventListener("hashchange", route);
+applyTheme();
+route();
+initCloud();
+})();
+</script>
+</body>
+</html>

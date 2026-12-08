@@ -168,34 +168,34 @@ async def cmd_start(message: types.Message):
             f"• <b>Предмет:</b> <code>{shared_deck_info['subject']}</code>\n"
             f"• <b>Новых карточек:</b> <b>{shared_deck_info['created']} шт.</b>\n"
             f"• <b>Всего в колоде:</b> {shared_deck_info['total']} шт.\n\n"
-            "Нажми кнопку ниже, чтобы начать:"
+            "Нажмите кнопку ниже, чтобы начать:"
         )
     elif invite_status == "enrolled":
         welcome_text = (
             f"Инвайт <code>{invite_code_clean}</code> принят.\n\n"
-            f"Твоя норма — <b>{settings.EXPERIMENT_DAILY_LIMIT} карточек в день</b>.\n\n"
-            "Нажми кнопку ниже, чтобы начать занятие:"
+            f"Ваша норма — <b>{settings.EXPERIMENT_DAILY_LIMIT} карточек в день</b>.\n\n"
+            "Нажмите кнопку ниже, чтобы начать занятие:"
         )
     elif invite_status == "already_enrolled":
         welcome_text = (
-            f"Ты уже в списке участников.\n"
-            f"Твоя норма — <b>{settings.EXPERIMENT_DAILY_LIMIT} карточек в день</b>.\n\n"
-            "Нажми кнопку ниже, чтобы продолжить:"
+            f"Вы уже в списке участников.\n"
+            f"Ваша норма — <b>{settings.EXPERIMENT_DAILY_LIMIT} карточек в день</b>.\n\n"
+            "Нажмите кнопку ниже, чтобы продолжить:"
         )
     elif invite_status == "already_used":
         welcome_text = (
             f"Инвайт-код <code>{invite_code_clean}</code> уже использован.\n\n"
-            "Нажми кнопку ниже для входа:"
+            "Нажмите кнопку ниже для входа:"
         )
     elif invite_status == "not_found":
         welcome_text = (
             f"Инвайт-код <code>{invite_code_clean}</code> не найден.\n\n"
-            "Нажми кнопку ниже для входа:"
+            "Нажмите кнопку ниже для входа:"
         )
     else:
         welcome_text = (
             "Карточки готовы к повторению.\n\n"
-            "Нажми кнопку ниже, чтобы начать занятие:"
+            "Нажмите кнопку ниже, чтобы начать занятие:"
         )
 
     await message.answer(welcome_text, reply_markup=markup, parse_mode="HTML")

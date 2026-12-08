@@ -1,10 +1,14 @@
+import logging
 import os
 import shutil
 import sqlite3
 from datetime import datetime
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.database.session import AsyncSessionLocal
+from app.services.graph_service import canonical_subject_text, DEFAULT_SUBJECT
+
+logger = logging.getLogger(__name__)
 
 
 def backup_sqlite_database(db_file: str = "data_grinder.db") -> None:
@@ -95,6 +99,36 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE cards ADD COLUMN key_points JSON"))
         if "distractors" not in columns_cards:
             await db.execute(text("ALTER TABLE cards ADD COLUMN distractors JSON"))
+        if "lesson_flag" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN lesson_flag VARCHAR(16)"))
+        if "is_suspended" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN is_suspended BOOLEAN DEFAULT 0"))
+        if "user_analogy" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN user_analogy JSON"))
+        if "hypercorrection" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN hypercorrection BOOLEAN"))
+        # Готовые колоды в приложении (alembic 20261209_ready_deck_in_app): «⚡ изменилось», билеты и план из колоды
+        if "change_id" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN change_id VARCHAR(40)"))
+        res_plans = await db.execute(text("PRAGMA table_info(exam_plans)"))
+        columns_plans = [row[1] for row in res_plans.fetchall()]
+        if columns_plans and "deck_meta" not in columns_plans:
+            await db.execute(text("ALTER TABLE exam_plans ADD COLUMN deck_meta JSON"))
+        res_tickets = await db.execute(text("PRAGMA table_info(exam_tickets)"))
+        columns_tickets = [row[1] for row in res_tickets.fetchall()]
+        if columns_tickets and "changes" not in columns_tickets:
+            await db.execute(text("ALTER TABLE exam_tickets ADD COLUMN changes JSON"))
+        # Пометки «⚡ изменилось» и «★ важно» для любой колоды (alembic 20261209_any_deck_marks)
+        if "marks" not in columns_cards:
+            await db.execute(text("ALTER TABLE cards ADD COLUMN marks JSON"))
+        if columns_tickets and "marks" not in columns_tickets:
+            await db.execute(text("ALTER TABLE exam_tickets ADD COLUMN marks JSON"))
+
+        # Предтест темы: вопросы и кэш типичных ошибок новичков (alembic 20261208_pretest_attempts)
+        res_nodes = await db.execute(text("PRAGMA table_info(knowledge_nodes)"))
+        columns_nodes = [row[1] for row in res_nodes.fetchall()]
+        if columns_nodes and "pretest" not in columns_nodes:
+            await db.execute(text("ALTER TABLE knowledge_nodes ADD COLUMN pretest JSON"))
 
         res_practice = await db.execute(text("PRAGMA table_info(practice_items)"))
         columns_practice = [row[1] for row in res_practice.fetchall()]
@@ -170,5 +204,54 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
             await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN cache_hit_tokens INTEGER NOT NULL DEFAULT 0"))
         if columns_tel and "cost_usd" not in columns_tel:
             await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN cost_usd FLOAT NOT NULL DEFAULT 0"))
+        if columns_tel and "stage" not in columns_tel:
+            await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN stage VARCHAR(24)"))
+        if columns_tel and "paid_by" not in columns_tel:
+            await db.execute(text("ALTER TABLE ai_telemetry_logs ADD COLUMN paid_by VARCHAR(8)"))
+
+        # Свой ключ ИИ пользователя
+        res_us = await db.execute(text("PRAGMA table_info(user_settings)"))
+        columns_us = [row[1] for row in res_us.fetchall()]
+        for col, ddl in (("ai_key_enc", "TEXT"), ("ai_base_url", "VARCHAR(200)"), ("ai_model", "VARCHAR(64)")):
+            if columns_us and col not in columns_us:
+                await db.execute(text(f"ALTER TABLE user_settings ADD COLUMN {col} {ddl}"))
 
         await db.commit()
+    async with AsyncSessionLocal() as db:
+        await normalize_stored_subjects(db)
+
+
+def _subject_tables():
+    """Таблицы, где у пользователя есть название предмета (определяются по моделям, а не списком)."""
+    from app.database.models import Base
+    return [t for t in Base.metadata.sorted_tables if "subject" in t.c and "user_id" in t.c]
+
+
+async def normalize_stored_subjects(db: AsyncSession) -> dict:
+    """Переименовывает сохранённые названия предметов в каноническую форму (graph_service.canonical_subject_text).
+    Идемпотентно. Объединений нет: если каноническое имя уже занято у этого пользователя (в любой таблице), предмет
+    остаётся как есть, и это пишется в лог. Возвращает {"renamed": [...], "skipped": [...]}."""
+    tables = _subject_tables()
+    per_user: dict[str, set[str]] = {}
+    for t in tables:
+        for user_id, subject in (await db.execute(select(t.c.user_id, t.c.subject).distinct())).all():
+            if subject is not None and user_id is not None:
+                per_user.setdefault(user_id, set()).add(subject)
+    renamed, skipped = [], []
+    for user_id, used in per_user.items():
+        for old in sorted(used):
+            new = canonical_subject_text(old) or DEFAULT_SUBJECT
+            if new == old:
+                continue
+            if new in used:
+                logger.warning("[SUBJECT-MIGRATION] пропуск: у пользователя %s предмет %r совпал бы с существующим %r", user_id, old, new)
+                skipped.append((user_id, old, new))
+                continue
+            for t in tables:
+                await db.execute(update(t).where(t.c.user_id == user_id, t.c.subject == old).values(subject=new))
+            used.discard(old)
+            used.add(new)
+            renamed.append((user_id, old, new))
+    if renamed:
+        await db.commit()
+    return {"renamed": renamed, "skipped": skipped}
