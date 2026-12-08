@@ -947,6 +947,8 @@ window.splitSecondaryParts = function(secondary, domainInfo) {
         if (colonIdx > 0 && colonIdx <= 22) {
             label = chunk.slice(0, colonIdx).trim();
             value = chunk.slice(colonIdx + 1).trim() || chunk;
+        } else if (/^Билет\s+\d+$/i.test(chunk)) {
+            label = '';                                   // номер билета из готовой колоды — не норма
         } else if (idx === 0) {
             label = d.key === 'language'
                 ? (d.isChinese ? 'Пиньинь' : 'Чтение')
