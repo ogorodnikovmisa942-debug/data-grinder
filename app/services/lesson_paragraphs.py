@@ -18,7 +18,9 @@ from app.services.blur_markup import strip_blur_markup
 from app.services.fact_prose import fact_prose
 from app.services.fact_prose_v2 import fact_prose_v2
 
-LESSON_FORMAT = 3                 # метка "para": урок собран абзацами (2 — факты карточек прозой, 3 — готовое `fact` карточки или безопасный запас); у старых ключа нет
+LESSON_FORMAT = 4                 # метка "para": урок собран абзацами (2 — факты карточек прозой, 3 — готовое `fact` карточки или безопасный запас,
+                                  # 4 — экран не длиннее MAX_SCREEN_CHARS); у старых ключа нет
+MAX_SCREEN_CHARS = 560            # длиннее абзац на телефоне уже не читается одним экраном: факт уходит на следующий
 THESES_PER_SCREEN = 4             # целевой размер абзаца
 MAX_BODY_SCREENS = 4              # абзацев (без вступления и финального экрана с добавленными фактами)
 COVER_MIN = 0.6                   # доля значимых слов ответа, чтобы карточка считалась покрытой экраном
@@ -197,7 +199,7 @@ def ensure_card_coverage(lesson: dict, cards: list) -> dict:
             sim = len(fs & _screen_stems(s)) / max(1, len(fs))
             if sim > best:
                 best, best_i = sim, i
-        if best_i is not None and best >= PLACE_MIN:
+        if best_i is not None and best >= PLACE_MIN and len(screens[best_i]["say"]) + len(fact) + 1 <= MAX_SCREEN_CHARS:
             screens[best_i]["say"] = f"{screens[best_i]['say']} {fact}".strip()
             _attach(screens[best_i], cid)
             stat["added_inline"] += 1
@@ -207,8 +209,18 @@ def ensure_card_coverage(lesson: dict, cards: list) -> dict:
     if leftovers:
         if len(screens) > 1 and screens[-1].get("emo") == "happy":
             screens[-1]["emo"] = "talk"
-        screens.append({"say": f"{extra_lead(len(leftovers))} " + " ".join(f for _, f in leftovers), "emo": "happy", "focus": [],
-                        "cards": [cid for cid, _ in leftovers if cid is not None]})
+        chunks: list[list[tuple]] = [[]]
+        for item in leftovers:          # экраны по MAX_FACTS_PER_EXTRA фактов и не длиннее MAX_SCREEN_CHARS
+            cur = chunks[-1]
+            size = sum(len(f) + 1 for _, f in cur) + len(item[1]) + 30
+            if cur and (len(cur) >= MAX_FACTS_PER_EXTRA or size > MAX_SCREEN_CHARS):
+                chunks.append([item])
+            else:
+                cur.append(item)
+        for n, part in enumerate(chunks):
+            screens.append({"say": f"{extra_lead(len(part))} " + " ".join(f for _, f in part), "emo": "talk", "focus": [],
+                            "cards": [cid for cid, _ in part if cid is not None]})
+        screens[-1]["emo"] = "happy"
     lesson["screens"] = screens
     return stat
 
@@ -263,7 +275,7 @@ def strip_legacy_facts(lesson: dict, cards: list) -> dict:
     drop: dict = {}
     for c in cards:
         cid = _get(c, "id")
-        for f in (legacy_fact_sentence(c), prose_v2_sentence(c)):
+        for f in (legacy_fact_sentence(c), prose_v2_sentence(c), fact_sentence(c)):
             if f:
                 drop.setdefault(cid, [])
                 if f not in drop[cid]:

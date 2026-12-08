@@ -17,7 +17,7 @@ def test_deck_lesson_is_paragraphs():
     t = _topic1()
     lesson = topic_lesson(t)
     screens = lesson["screens"]
-    assert lesson["para"] == lesson_paragraphs.LESSON_FORMAT == 3
+    assert lesson["para"] == lesson_paragraphs.LESSON_FORMAT == 4
     assert 3 <= len(screens) <= 6
     for s in screens[1:-1]:
         assert len(split_sentences(s["say"])) >= 2, s["say"]
@@ -256,3 +256,15 @@ def test_accents_still_work_after_prose_facts():
     screens = topic_lesson(t)["screens"]
     lesson_paragraphs.annotate_accents(screens, cards)
     assert all("accents" in s for s in screens) and any(s["accents"] for s in screens)
+
+
+def test_no_screen_is_too_long_in_whole_deck():
+    """Факты карточек не раздувают абзац: экран с дописанными фактами не длиннее MAX_SCREEN_CHARS."""
+    deck = json.loads(DECK.read_text(encoding="utf-8"))
+    for t in deck["topics"]:
+        lesson = topic_lesson(t)
+        for s in lesson["screens"][1:]:
+            if lesson_paragraphs.MAX_SCREEN_CHARS < len(s["say"]):
+                # длинным может быть только абзац из самих тезисов, без дописанных фактов
+                facts = [c.get("fact") for c in t.get("cards") or [] if c.get("fact")]
+                assert not any(f in s["say"] for f in facts), (t.get("title"), len(s["say"]))

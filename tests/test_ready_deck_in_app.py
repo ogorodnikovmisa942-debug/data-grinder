@@ -306,7 +306,7 @@ def test_import_stores_fact_and_old_lesson_is_rebuilt_with_backfilled_facts(impo
         res = client.get(f"/api/path/node/{node.id}/lesson", headers=h).json()
     screens = res["lesson"]["screens"]
     text = " ".join(s["say"] for s in screens)
-    assert "Ещё два момента" not in text                                        # дописки para 2 убраны
+    assert text.count("Ещё два момента") <= 1                                   # дописки para 2 убраны, связка не повторяется
     deck_t = load_deck(DECK_ID)["topics"][0]
     assert asyncio.run(cards_with_fact()) >= len(deck_t["cards"])               # факты подставлены из JSON колоды
     assert all(text.count(c["fact"]) <= 1 for c in deck_t["cards"])             # и ничего не продублировано
