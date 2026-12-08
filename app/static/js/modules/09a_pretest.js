@@ -334,7 +334,7 @@ function renderPretestFeedback() {
     const why = String(item.why || '').trim();
     let lead;
     if (item.kind === 'number') {
-        lead = `Твоя оценка — ${pretestFormatNumber(pt.choice)}, на деле — ${pretestFormatNumber(Number(item.answer))}${item.unit ? ' ' + item.unit : ''}.`;
+        lead = `Ваша оценка — ${pretestFormatNumber(pt.choice)}, на деле — ${pretestFormatNumber(Number(item.answer))}${item.unit ? ' ' + item.unit : ''}.`;
     } else if (item.kind === 'order') {
         lead = pt.correct ? 'Порядок верный.' : 'Верный порядок — под пунктами.';
     } else {

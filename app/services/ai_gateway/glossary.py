@@ -339,7 +339,7 @@ def make_lesson(title: str, entries: list[dict]) -> dict:
     screens = [{"say": f"Разберём термины: {title}. Их {len(entries)}.", "emo": "talk", "focus": []}]
     for i in range(0, len(entries), 3):
         screens.append({"say": "\n".join(f"{e['term']} — {_brief(e['definition'])}" for e in entries[i:i + 3]), "emo": "talk", "focus": []})
-    screens.append({"say": "Теперь карточки: по определению назови термин.", "emo": "happy", "focus": []})
+    screens.append({"say": "Теперь карточки: по определению назовите термин.", "emo": "happy", "focus": []})
     return {"screens": screens, "check": []}
 
 
@@ -463,7 +463,7 @@ def build_glossary_path(text: str, subject: str, course: dict | None = None, dep
         packs[root_key] = {"lesson": {"screens": [
             {"say": f"Это словарь: {len(loose)} терминов, которые ещё не встречались в курсе.", "emo": "talk", "focus": []},
             {"say": f"Они разбиты на группы по {GROUP_SIZE} в алфавитном порядке. В каждой: короткий разбор и карточки.", "emo": "talk", "focus": []},
-            {"say": "Карточка показывает определение, а ты называешь термин.", "emo": "happy", "focus": []}], "check": []}, "cards": []}
+            {"say": "Карточка показывает определение, а вы называете термин.", "emo": "happy", "focus": []}], "check": []}, "cards": []}
     for gi, group in enumerate(groups, 1):
         name = _range_name(group)
         key = f"gl_g{gi}"
@@ -664,7 +664,7 @@ def looks_like_vocab(text: str, min_entries: int = AUTO_MIN_VOCAB_ENTRIES, min_s
 
 
 def _make_vocab_lesson(title: str, entries: list[dict]) -> dict:
-    screens = [{"say": f"Разберём слова темы «{title}» ({len(entries)}). Читай вслух и отмечай звучание.", "emo": "talk", "focus": []}]
+    screens = [{"say": f"Разберём слова темы «{title}» ({len(entries)}). Читайте вслух и отмечайте звучание.", "emo": "talk", "focus": []}]
     for i in range(0, len(entries), 4):
         lines = []
         for e in entries[i:i + 4]:
@@ -718,8 +718,8 @@ def build_vocab_path(text: str, subject: str, course: dict | None = None, depth:
         add(root_key, "Базовая лексика", 0, summary=f"{len(chosen)} слов и выражений")
         packs[root_key] = {"lesson": {"screens": [
             {"say": f"В этом наборе {len(chosen)} слов, разбитых на блоки по {GROUP_SIZE}.", "emo": "talk", "focus": []},
-            {"say": "Сначала прочитай блок и произнеси каждое слово вслух, затем закрепи карточками.", "emo": "talk", "focus": []},
-            {"say": "Если видишь транскрипцию или пиньинь под словом — обращай внимание на тон и ударение.", "emo": "happy", "focus": []}],
+            {"say": "Сначала прочитайте блок и произнесите каждое слово вслух, затем закрепите карточками.", "emo": "talk", "focus": []},
+            {"say": "Если видите транскрипцию или пиньинь под словом — обращайте внимание на тон и ударение.", "emo": "happy", "focus": []}],
             "check": []}, "cards": []}
 
     for gi, group in enumerate(groups, 1):

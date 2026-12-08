@@ -438,7 +438,7 @@ function renderLessonCheck() {
         btn.onclick = () => answerLessonCheck(i);
         optionsEl.appendChild(btn);
     });
-    setLessonButtons('Ответь на вопрос', false, null);
+    setLessonButtons('Ответьте на вопрос', false, null);
 }
 
 function answerLessonCheck(choice) {
@@ -559,7 +559,7 @@ window.openFactSheet = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки конспекта:', e);
-        alert('Не удалось загрузить конспект. Проверь связь.');
+        alert('Не удалось загрузить конспект. Проверьте связь.');
         return;
     }
     if (!(data.facts || []).length) {
@@ -694,7 +694,7 @@ window.openLesson = async function(nodeId) {
         }
     } catch (e) {
         console.error('Сбой загрузки урока:', e);
-        alert('Не удалось загрузить урок. Проверь связь.');
+        alert('Не удалось загрузить урок. Проверьте связь.');
         return;
     }
     if (!data.lesson || !(data.lesson.screens || []).length) {

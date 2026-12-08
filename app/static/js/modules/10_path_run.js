@@ -190,7 +190,7 @@ async function fetchPathStep(done) {
 
 pathRun.start = async function(subject, opts = {}) {
     if (!subject || subject === 'all') {
-        alert('Сначала выбери предмет.');
+        alert('Сначала выберите предмет.');
         return;
     }
     triggerHaptic('medium');
@@ -396,7 +396,7 @@ pathRun.finish = function(result) {
             secondaryLabel = 'Хватит на сегодня';
             pathRun.onDoneGo = () => pathRun.start(subject, { scope: 'topic', extra: true });
         } else {
-            say = 'Новых тем пока нет: следующие откроются, когда освоишь пройденные в повторениях.';
+            say = 'Новых тем пока нет: следующие откроются, когда освоите пройденные в повторениях.';
         }
         setPathRunView({ say, emo: result.reason === 'topic_done' ? 'proud' : 'sleepy', goLabel, secondaryLabel });
         return;
@@ -418,7 +418,7 @@ pathRun.finish = function(result) {
     const reasonText = {
         reviews_left: 'Остальные повторения лучше оставить на потом — короткие подходы работают лучше марафона.',
         limit: 'Норма новых тем на сегодня закрыта — мозгу нужно время, чтобы всё улеглось.',
-        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляни завтра.'
+        waiting: 'Новые темы откроются, когда пройденные закрепятся в повторениях. Загляните завтра.'
     }[result.reason] || '';
     const nextUp = result.next_up ? ` Дальше по пути: «${result.next_up}».` : '';
     const canExtra = result.reason === 'limit' && result.next_up;
@@ -508,7 +508,7 @@ function renderStarterExam(exam) {
     if (!el || !text) return;
     el.classList.toggle('starter-exam-on', !!exam.active);
     if (!exam.active) {
-        text.textContent = 'Готовишься к экзамену? Загрузи билеты';
+        text.textContent = 'Готовитесь к экзамену? Загрузите билеты';
     } else if (exam.status === 'matching') {
         text.textContent = 'Разбираю билеты…';
     } else if (exam.status === 'failed') {
@@ -552,7 +552,7 @@ window.switchToPrioritySubject = function() {
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
 
-const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузи учебник, конспект или лекцию — '
+const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузите учебник, конспект или лекцию — '
     + 'разложу материал на темы, уроки и карточки и составлю план по дням. Потом можно добавить билеты.';
 
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
@@ -641,7 +641,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         }
         // Приветствие — только когда список точно загружен и пуст: при сбое сети старому пользователю его не показываем
         if (attempt < 3) setTimeout(() => refreshPathRunButton(attempt + 1), 700);
-        else renderStarter({ say: 'Выбери предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
+        else renderStarter({ say: 'Выберите предмет вверху — и начнём.', emo: 'idle', goLabel: 'Начать', goEnabled: false });
         return;
     }
     try {
@@ -661,7 +661,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
             if (deck && !deck.total) {
                 starterPreview = { subject, step, scope, at: Date.now(), action: 'upload' };
                 renderStarter({
-                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавь учебник, конспект или лекцию — разложу на темы и карточки.`,
+                    say: `В предмете «${subjectLabel(subject)}» пока нет карточек. Добавьте учебник, конспект или лекцию — разложу на темы и карточки.`,
                     emo: 'talk', goLabel: 'Добавить материал'
                 });
                 return;
@@ -729,9 +729,9 @@ const DAY_RHYTHMS_BY_MOOD = {
     hard: [{ every: 44, count: 3, kind: 'sprinkle' }]
 };
 const DAY_LINES = {
-    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь тобой — правда.', 'Чисто сработано. Память скажет спасибо.'],
+    great: ['Мур! Голова сегодня в ударе.', 'Вот это день. Горжусь вами — правда.', 'Чисто сработано. Память скажет спасибо.'],
     good: ['Хороший день. Что шаталось — завтра повторим.', 'Шаг за шагом — так и учатся. Мур.', 'Норма закрыта. Теперь можно отдыхать с чистой совестью.'],
-    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — ты здесь и не бросаешь.']
+    hard: ['Трудный день — тоже день. Сегодняшние ошибки — завтрашние прочные ответы.', 'Было сложно? Значит, мозг работал. Завтра станет легче.', 'Не всё сразу. Главное — вы здесь и не бросаете.']
 };
 
 // Настроение по итогам дня: точность важнее числа карточек, но по трём ответам выводов не делаем
@@ -747,7 +747,7 @@ function daySayText(mood, t) {
     const pool = DAY_LINES[mood] || DAY_LINES.good;
     let line = pool[Math.floor(Math.random() * pool.length)];
     const streak = t.streak || 0;
-    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломай цепочку.`;
+    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломайте цепочку.`;
     return line;
 }
 

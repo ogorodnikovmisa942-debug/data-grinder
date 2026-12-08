@@ -156,7 +156,7 @@ function renderFilteredArchiveDOM() {
     }
     
     if (filtered.length === 0) { 
-        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавь материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
+        container.innerHTML = `<div class="archive-empty">${terms.length ? 'Ничего не найдено' : (totalCount ? 'Здесь пусто' : 'Карточек пока нет. Добавьте материал — список предметов вверху → «+ Добавить материал».')}</div>`; 
         return; 
     }
     
@@ -344,7 +344,7 @@ async function renderRemainingToLearn(data) {
         : (!total ? 'Пока пусто' : (inProgress ? 'Новых нет' : 'Всё изучено')));
     set('stats-left-days', left
         ? `≈ ${days} дн. при лимите ${limit}/день`
-        : (!total ? 'загрузи учебник или конспект — появятся карточки'
+        : (!total ? 'загрузите учебник или конспект — появятся карточки'
             : (inProgress ? `${inProgress} в изучении — закрепятся в повторениях` : 'новых карточек не осталось')));
     const row = document.getElementById('stats-left-topics-row');
     const subject = currentSubject !== 'all' ? currentSubject : (typeof getActiveDeckSubject === 'function' ? getActiveDeckSubject() : '');
@@ -1764,7 +1764,7 @@ window.handleImageOcr = async function(event) {
         }
 
         if (statusEl) {
-            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверь текст и нажми «Создать карточки»`;
+            statusEl.textContent = `Распознано ${recognizedPages.length} из ${totalFiles} фото — проверьте текст и нажмите «Создать карточки»`;
             statusEl.className = "text-[10px] font-mono text-center text-primary font-bold py-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-xl px-2 border border-neutral-300 dark:border-neutral-700 block flex items-center justify-center gap-1";
         }
 

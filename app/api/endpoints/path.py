@@ -142,7 +142,7 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     node = await _get_own_node(db, current_user, node_id)
     is_intro = node.node_key == INTRO_KEY
     if not is_intro and not await is_node_open(db, current_user, node):
-        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
+        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освойте предыдущие темы")
     # Урок как серия вопросов: старые уроки получают действия по эвристике, длинные реплики делятся, вариант эксперимента
     # «compressed» сжимается без ИИ. Исходный урок в базе не меняется.
     variant = lesson_flow.assign_variant(current_user, node.id)
@@ -256,7 +256,7 @@ async def get_node_facts(node_id: int, current_user: str = Depends(get_current_u
     """«Конспект темы»: факты книги, которых нет в карточках, в порядке книги. Закрытая тема конспекта не отдаёт."""
     node = await _get_own_node(db, current_user, node_id)
     if not await is_node_open(db, current_user, node):
-        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
+        raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освойте предыдущие темы")
     return {"node": node.to_dict(), "facts": fact_texts(node.facts)}
 
 
