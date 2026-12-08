@@ -81,6 +81,8 @@ class Card(Base):
     answer_type = Column(String, nullable=True)   # term | date | number | organ | rule | criterion
     key_points = Column(JSON, nullable=True)      # открытые вопросы: [{"text", "variants": [...], "weight"}] для проверки без ИИ
     distractors = Column(JSON, nullable=True)     # 3 правдоподобных неверных ответа того же answer_type
+    # Гиперкоррекция: до урока ученик уверенно ошибся в вопросе предтеста об этой карточке — первое повторение чуть раньше (app/services/pretest.py)
+    hypercorrection = Column(Boolean, default=False, nullable=True)
 
     # Реляционные связи
     phrase = relationship("Phrase", back_populates="cards")
@@ -377,6 +379,8 @@ class KnowledgeNode(Base):
     facts = Column(JSON, nullable=True)                 # «Конспект темы»: [строка, ...] — факты книги, которых нет в карточках (урок их не пересказывает)
     kind = Column(String(16), nullable=False, default="core", server_default="core")  # core | background (справка: история, предыстория)
     source_id = Column(Integer, ForeignKey("sources.id", ondelete="SET NULL"), nullable=True, index=True)  # NULL: общий узел курса (вводный урок)
+    # Предтест темы: {"items": [вопросы], "misconceptions": [типичные ошибки новичков — кэш для перегенерации]} (pretest_builder.py)
+    pretest = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     def to_dict(self) -> dict:
@@ -425,6 +429,27 @@ class NodeProgress(Base):
     lesson_done = Column(Boolean, default=False, nullable=False)
     checkpoint_score = Column(Integer, default=0, nullable=False)
     lesson_done_at = Column(DateTime, nullable=True)
+
+
+class PretestAttempt(Base):
+    """Ответ на вопрос предтеста до урока: догадка своими словами, выбранный вариант, верно ли и насколько уверен.
+    По этим записям считается доля верных ответов на вопрос: слишком очевидный вопрос (> 70% верных) идёт на перегенерацию."""
+    __tablename__ = "pretest_attempts"
+    __table_args__ = (
+        Index("ix_pretest_attempts_user_node", "user_id", "node_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    node_id = Column(Integer, ForeignKey("knowledge_nodes.id", ondelete="CASCADE"), nullable=True, index=True)
+    question_id = Column(String(40), nullable=False, index=True)   # устойчивый id вопроса (хэш текста): общий у копий курса
+    kind = Column(String(12), nullable=False, default="choice")    # choice | number | order
+    guess = Column(Text, nullable=True)                            # догадка своими словами до вариантов (пусто — «Не знаю»)
+    choice = Column(JSON, nullable=True)                           # индекс варианта | число | порядок индексов
+    correct = Column(Boolean, nullable=False, default=False)
+    confidence = Column(String(8), nullable=True)                  # sure | unsure | NULL (не отмечено)
+    time_ms = Column(Integer, nullable=True)                       # от показа вопроса до ответа
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
 
 class ExamPlan(Base):

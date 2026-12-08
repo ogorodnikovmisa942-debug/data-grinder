@@ -70,6 +70,9 @@ async def get_admin_dashboard_data() -> dict:
             select(func.count(InviteCode.id)).filter(InviteCode.is_used == False)
         )).scalar() or 0
         
+        from app.services.pretest import question_stats
+        pretest_stats = await question_stats(db)
+
         ai_provider = "deepseek"
         ai_model = settings.DEEPSEEK_MODEL or "deepseek-flash"
         has_key = bool(settings.DEEPSEEK_API_KEY)
@@ -85,7 +88,9 @@ async def get_admin_dashboard_data() -> dict:
             "invites_active": invites_active,
             "ai_provider": ai_provider,
             "ai_model": ai_model,
-            "has_key": has_key
+            "has_key": has_key,
+            "pretest_questions": len(pretest_stats),
+            "pretest_obvious": sum(1 for x in pretest_stats if x["obvious"]),
         }
 
 

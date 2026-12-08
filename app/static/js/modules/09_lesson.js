@@ -395,37 +395,17 @@ function renderLessonScreen() {
 }
 
 // Вопрос ДО урока (эффект предтеста, Richland, Kornell & Kao, 2009): попытка угадать,
-// даже неудачная, настраивает внимание на главное. Верный ответ не раскрываем — его даст урок.
+// даже неудачная, настраивает внимание на главное. Сам поток — в 09a_pretest.js
+// (догадка → варианты и уверенность → реакция на ошибку).
 function renderLessonPretest() {
-    const c = lessonState.checks[0];
-    clearLessonExtras();
-    renderLessonProgress();
-    lessonState.answered = false;
-    sayLesson(`Прежде чем начнём — угадай. Ошибиться не страшно, так лучше запомнится. ${c.q}`, 'think');
-
-    const optionsEl = document.getElementById('lesson-options');
-    c.options.forEach((opt, i) => {
-        const btn = document.createElement('button');
-        btn.className = 'lesson-option w-full text-left rounded-xl text-sm transition-all cursor-pointer';
-        btn.style.animationDelay = prefersReducedMotion() ? '' : `${i * 45}ms`;
-        btn.textContent = opt;
-        btn.onclick = () => answerLessonPretest(i);
-        optionsEl.appendChild(btn);
-    });
-    setLessonButtons('Выбери вариант', false, null);
-}
-
-function answerLessonPretest(choice) {
-    if (!lessonState || lessonState.answered) return;
-    lessonState.answered = true;
-    lessonState.pretestChoice = choice;
-    document.querySelectorAll('#lesson-options .lesson-option').forEach((btn, i) => {
-        btn.disabled = true;
-        btn.classList.remove('cursor-pointer');
-        btn.classList.add(i === choice ? 'lesson-option-picked' : 'lesson-option-dim');
-    });
-    sayLesson('Запомнил твой вариант. Сейчас разберёмся, а в конце спрошу ещё раз.', 'happy', 'bounce');
-    setLessonButtons('Начать урок', true, null);
+    const item = lessonState.pretest || null;
+    if (!item) {
+        lessonState.phase = 'screens';
+        lessonState.idx = 0;
+        renderLessonScreen();
+        return;
+    }
+    startLessonPretest(item);
 }
 
 function renderLessonCheck() {
@@ -702,9 +682,10 @@ window.openLesson = async function(nodeId) {
         checks: data.lesson.check || [],
         facts: data.facts || [],
         factsShown: false,
-        hasPretest: (data.lesson.check || []).length > 0,
+        pretest: data.pretest || null,
+        hasPretest: !!data.pretest,
         pretestChoice: null,
-        phase: (data.lesson.check || []).length > 0 ? 'pretest' : 'screens',
+        phase: data.pretest ? 'pretest' : 'screens',
         idx: 0,
         score: 0,
         answered: false,

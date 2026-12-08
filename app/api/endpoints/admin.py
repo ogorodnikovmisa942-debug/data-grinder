@@ -735,3 +735,52 @@ async def get_ai_provider_status(
             "key_masked": mask_key(settings.DEEPSEEK_API_KEY)
         }
     }
+
+
+# --- 8. ПРЕДТЕСТ: ДОЛЯ ВЕРНЫХ ОТВЕТОВ И «СЛИШКОМ ОЧЕВИДНЫЕ» ВОПРОСЫ ---
+
+@router.get("/pretest/stats")
+async def get_pretest_stats(
+    min_n: Optional[int] = Query(None, ge=1, le=10000, description="Сколько учеников должно ответить, чтобы судить (по умолчанию PRETEST_OBVIOUS_MIN_N)"),
+    rate: Optional[float] = Query(None, gt=0, le=1, description="Порог доли верных (по умолчанию PRETEST_OBVIOUS_RATE)"),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Доля верных первых ответов по каждому вопросу предтеста; obvious=true — «слишком очевидный», на перегенерацию."""
+    from app.database.models import KnowledgeNode
+    from app.services.pretest import question_stats, find_item, OBVIOUS_MIN_N, OBVIOUS_RATE
+    stats = await question_stats(db, min_n=min_n, rate=rate)
+    node_ids = {s["node_id"] for s in stats if s["node_id"]}
+    nodes = ({n.id: n for n in (await db.execute(select(KnowledgeNode).where(KnowledgeNode.id.in_(node_ids)))).scalars().all()}
+             if node_ids else {})
+    for s in stats:
+        node = nodes.get(s["node_id"])
+        item = find_item(node, s["question_id"]) if node else None
+        s["node_name"] = node.name if node else None
+        s["subject"] = node.subject if node else None
+        s["question"] = item["q"] if item else None
+    return {
+        "status": "success",
+        "min_n": min_n or OBVIOUS_MIN_N,
+        "rate": rate or OBVIOUS_RATE,
+        "questions": stats,
+        "obvious_count": sum(1 for s in stats if s["obvious"]),
+        "attempts": sum(s["attempts"] for s in stats),
+    }
+
+
+@router.post("/pretest/regenerate")
+async def regenerate_obvious_pretests(
+    limit: int = Query(10, ge=1, le=200, description="Сколько тем перегенерировать за раз"),
+    token: str = Depends(verify_admin_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """Новые вопросы для тем со «слишком очевидными» вопросами (вызов ИИ, порядка $0.0005 на тему)."""
+    from app.services.pretest import regenerate_obvious
+    from app.services.generation_worker import _record_path_calls
+    calls: list[dict] = []
+    report = await regenerate_obvious(db, limit=limit, calls=calls)
+    await db.commit()
+    if calls:
+        await _record_path_calls("pretest-regenerate", "admin", calls)
+    return {"status": "success", **report, "cost_usd": round(sum(c.get("cost_usd", 0.0) for c in calls), 6)}

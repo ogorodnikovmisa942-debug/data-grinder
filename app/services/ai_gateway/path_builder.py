@@ -42,6 +42,7 @@ from . import card_quality
 from . import glossary
 from . import source_profile
 from .budget import Budget
+from .pretest_builder import build_pretests
 
 # ~1M токенов контекста deepseek-flash; оставляем запас под промпт, карту и ответ
 MAX_SOURCE_CHARS = 1_800_000
@@ -1708,10 +1709,16 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
     # они получают короткий урок-дополнение (в базе это отдельная подтема «… : дополнение»)
     supplements = {k for k in merge if len(cards_by_node.get(k) or []) >= source_profile.SUPPLEMENT_MIN_CARDS}
     lesson_keys = [k for k in order if cards_by_node.get(k) and (k not in merge or k in supplements)]
+    # Предтест темы (типичные ошибки новичков → вопросы до урока) пишется по карточкам параллельно с уроками; сбой не фатален
+    pretest_task = asyncio.create_task(build_pretests(path_map, cards_by_node, lesson_keys, calls, budget, kind, must_keep=reserve()))
     lessons = await build_lessons(verifier, path_map, cards_by_node, calls, keys=lesson_keys, source_type=kind, supplements=supplements)
     repair_report = await repair_lessons(verifier, path_map, cards_by_node, lessons, calls, budget, source_type=kind)
 
     packs = {k: {"lesson": lessons.get(k), "cards": cards_by_node[k]} for k in order if cards_by_node.get(k)}
+    pretests, pretest_report = await pretest_task
+    for k, p in pretests.items():
+        if k in packs:
+            packs[k]["pretest"] = p
     final_cards = [c for p in packs.values() for c in p["cards"]]
     support_final = Counter(c.get("support") for c in final_cards)
 
@@ -1736,6 +1743,7 @@ async def build_learning_path(text: str, subject: str, calls: list | None = None
                   "support": {**dict(support_final), "checked_first_pass": support},
                   "dedupe_removed": dedupe_removed, "audit": audit_report, "fill": fill_report,
                   "lesson_repair": repair_report, "budget": budget.report(),
+                  "pretest": pretest_report,
                   "facts": {"asked": sum(b["k"] for b in fact_blocks), "blocks": len(fact_blocks), "per_card": fact_ratio, **facts_report,
                             "chars_per_fact": round(len(text) / max(1, facts_report["kept"]))},
                   "density": {"chars_per_card": round(len(text) / max(1, len(final_cards))),

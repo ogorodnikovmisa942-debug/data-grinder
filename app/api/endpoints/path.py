@@ -13,6 +13,7 @@ from app.services.knowledge_path import (
     normalize_subject, RUN_STEP_LIMITS, INTRO_KEY, list_sources, delete_source,
 )
 from app.services.exam_prep import EXAM_STEP_LIMITS
+from app.services.pretest import pretest_payload, find_item, record_attempt
 
 router = APIRouter()
 
@@ -80,7 +81,8 @@ async def get_lesson(node_id: int, current_user: str = Depends(get_current_user_
     is_intro = node.node_key == INTRO_KEY
     if not is_intro and not await is_node_open(db, current_user, node):
         raise HTTPException(status_code=403, detail="Узел ещё закрыт: сначала освой предыдущие темы")
-    return {"node": node.to_dict(), "lesson": node.lesson, "intro": is_intro, "facts": fact_texts(node.facts)}
+    return {"node": node.to_dict(), "lesson": node.lesson, "intro": is_intro, "facts": fact_texts(node.facts),
+            "pretest": None if is_intro else await pretest_payload(db, node, current_user)}
 
 
 @router.get("/path/node/{node_id}/facts")
@@ -106,3 +108,35 @@ async def complete_node_lesson(
     await complete_lesson(db, current_user, node.id, payload.checkpoint_score)
     await db.commit()
     return {"status": "success", "node_id": node.id}
+
+
+# ---------------------------------------------------------------------------
+# Предтест темы: ответ до урока (догадка, вариант, уверенность) идёт в журнал
+# ---------------------------------------------------------------------------
+
+class PretestAttemptIn(BaseModel):
+    question_id: str = Field(..., min_length=3, max_length=40)
+    choice: int | float | list[int] | None = None       # индекс варианта | число | порядок (индексы показанных пунктов)
+    guess: str | None = Field(None, max_length=300)     # догадка своими словами; пусто — «Не знаю»
+    confidence: str | None = Field(None, pattern="^(sure|unsure)$")
+    time_ms: int | None = Field(None, ge=0, le=3_600_000)
+
+
+@router.post("/path/node/{node_id}/pretest")
+async def log_pretest_attempt(
+    node_id: int,
+    payload: PretestAttemptIn,
+    current_user: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Записывает ответ на вопрос предтеста. Верность считает сервер по вопросу узла, а не клиент."""
+    node = await _get_own_node(db, current_user, node_id)
+    if not await is_node_open(db, current_user, node):
+        raise HTTPException(status_code=403, detail="Узел ещё закрыт")
+    item = find_item(node, payload.question_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Вопрос предтеста не найден")
+    attempt = await record_attempt(db, current_user, node, item, choice=payload.choice, guess=payload.guess,
+                                   confidence=payload.confidence, time_ms=payload.time_ms)
+    await db.commit()
+    return {"status": "success", "correct": attempt.correct}
