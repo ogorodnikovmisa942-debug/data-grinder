@@ -1409,7 +1409,7 @@ function introAnswerHTML(card, mnemonicFormatted, opts = {}) {
                 <div id="intro-sec-box" data-blur-sec class="mt-2.5 pt-2 border-t border-neutral-200/70 dark:border-neutral-800">
                     ${!chipsHTML.includes('blur-chip-key') ? `
                     <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-                        <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(domain.labels.sec)}</span>
+                        <span class="text-[9px] font-mono font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">${escapeHTML(/^Билет\s+\d+$/i.test(secRaw) ? 'Источник' : domain.labels.sec)}</span>
                     </div>` : ''}
                     <div class="blur-chips-row" data-no-swipe>${chipsHTML}</div>
                 </div>
@@ -1871,7 +1871,7 @@ function renderReviewCard(card) {
         const secLabel = document.getElementById('card-sec-label');
         const exampleLabel = document.getElementById('card-example-label');
         if (mainLabel) mainLabel.textContent = cardDomain.labels.main;
-        if (secLabel) secLabel.textContent = cardDomain.labels.sec;
+        if (secLabel) secLabel.textContent = /^Билет\s+\d+$/i.test(String(card.secondary_text || '').trim()) ? 'Источник' : cardDomain.labels.sec;
         if (exampleLabel) exampleLabel.textContent = cardDomain.labels.ex;
 
         const secContainer = document.getElementById('card-secondary-container');
