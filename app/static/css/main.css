@@ -2239,3 +2239,8 @@ button[onclick="openOpenQuestionsModal()"] { border-color: transparent !importan
 .group-confirm .oq-btn { flex: 0 0 auto; min-width: 64px; }
 .group-actions .oq-btn { border-color: transparent; background: var(--dg-tint); }
 .group-actions .oq-btn-primary { background: #6366f1; color: #fff; }
+
+/* Классов z-[118] и bg-black/55 нет в собранном tailwind.min.css: без этого окно карточки и окно группы
+   рисовались под экраном «Учёба» (z-30) и без затемнения. */
+#card-view-modal, #group-modal { z-index: 118; background: rgba(0, 0, 0, 0.55); }
+.group-confirm.hidden { display: none; }
