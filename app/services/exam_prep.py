@@ -991,7 +991,7 @@ async def exam_reminders(db, user_ids: list[str]) -> dict[str, list[dict]]:
             .where(ExamTicket.plan_id == plan.id, ExamTicket.status == "ok")
         )).scalars().all()
         out.setdefault(plan.user_id, []).append({
-            "subject": plan.subject, "title": plan.title, "exam_date": plan.exam_date,
+            "subject": plan.subject, "title": plan.title, "exam_date": plan.exam_date, "created_at": plan.created_at,
             "tickets": len(rows), "not_strong": sum(1 for st in rows if st != 2),
         })
     return out

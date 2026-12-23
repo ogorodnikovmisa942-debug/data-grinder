@@ -14,7 +14,7 @@ from app.core.limiter import limiter
 from app.database.session import get_db
 from app.services.card_db_sync import check_experiment_lock
 from app.services.deck_import import (
-    DeckAlreadyImported, DeckError, deck_fingerprint, import_deck, list_decks, load_deck,
+    DeckAlreadyImported, DeckError, deck_fingerprint, deck_sample, import_deck, list_decks, load_deck,
 )
 from app.services.deck_upload import (
     MAX_APKG_BYTES, TEMPLATE_NAME, deck_preview, parse_upload, template_bytes,
@@ -40,6 +40,16 @@ async def deck_template(current_user: str = Depends(get_current_user_id)):
     """Пример своей колоды (JSON): скачать, заменить содержимое и загрузить обратно."""
     return Response(content=template_bytes(), media_type="application/json", headers={
         "Content-Disposition": f"attachment; filename=\"{TEMPLATE_NAME}\""})
+
+
+@router.get("/decks/{deck_id}/sample")
+async def ready_deck_sample(deck_id: str, current_user: str = Depends(get_current_user_id)):
+    """Проба для новичка: три вопроса из готовой колоды. Ничего не загружает и не записывает."""
+    try:
+        deck = load_deck(deck_id)
+    except DeckError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"title": deck.get("title"), "questions": deck_sample(deck)}
 
 
 @router.post("/decks/upload")

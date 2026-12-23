@@ -413,7 +413,7 @@ function bindDOMPointers() {
             if (typeof checkTodayPracticeStats === 'function') checkTodayPracticeStats(currentSubject);
             if (currentTab === 'data') loadDataTab();
             if (currentTab === 'stats') loadStatsTab();
-            if (currentTab === 'config') loadConfigTab(); 
+            if (currentTab === 'config' || currentTab === 'upload') loadConfigTab();
         };
     }
     
@@ -2300,7 +2300,7 @@ window.switchTab = function(targetTab) {
     try {
         if (targetTab === 'data' && typeof loadDataTab === 'function') loadDataTab(); 
         if (targetTab === 'stats' && typeof loadStatsTab === 'function') loadStatsTab(); 
-        if (targetTab === 'config' && typeof loadConfigTab === 'function') loadConfigTab();
+        if ((targetTab === 'config' || targetTab === 'upload') && typeof loadConfigTab === 'function') loadConfigTab();
     } catch (tabSwitchErr) {
         console.error("[Tab Content Load Error]", tabSwitchErr);
     }

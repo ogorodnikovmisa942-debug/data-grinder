@@ -168,7 +168,7 @@ html, body {
 
 #data-container,
 #breakdown-list,
-#screen-config {
+:is(#screen-config, #screen-upload) {
     -webkit-overflow-scrolling: touch;
 }
 
@@ -1246,7 +1246,7 @@ ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
 .dark .cfg-chip { border-color: #2a2a2a; background: #141414; color: #d4d4d4; }
 
 /* Прокрутка вложенных экранов на телефоне: вертикальный жест достаётся самому экрану, а не телеграму */
-#screen-config, #screen-stats, #screen-data #data-container {
+:is(#screen-config, #screen-upload), #screen-stats, #screen-data #data-container {
     touch-action: pan-y; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
 }
 #subjects-manager-list { touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
@@ -1929,10 +1929,10 @@ ol.exam-sim-list { list-style: decimal; padding-left: 22px; }
 /* Статистика, карточки и настройки — обычным шрифтом, как весь интерфейс (моноширинный оставлен цифрам) */
 #screen-stats .font-mono,
 #screen-data .font-mono,
-#screen-config .font-mono { font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: 0; }
+:is(#screen-config, #screen-upload) .font-mono { font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: 0; }
 #screen-stats .uppercase { letter-spacing: 0.04em; }
-#screen-config .uppercase { text-transform: none; letter-spacing: 0; }
-#screen-config .cfg-card .text-xs.font-bold.uppercase { font-size: 14px; }
+:is(#screen-config, #screen-upload) .uppercase { text-transform: none; letter-spacing: 0; }
+:is(#screen-config, #screen-upload) .cfg-card .text-xs.font-bold.uppercase { font-size: 14px; }
 .archive-action-active { border-color: var(--dg-red-line); color: var(--dg-red); background: var(--dg-red-soft); }
 .cfg-subject-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .cfg-subject-actions:not(:has(.cfg-chip:not(.hidden))) { display: none; }
@@ -2163,7 +2163,7 @@ button[onclick="openOpenQuestionsModal()"] { border-color: transparent !importan
 /* Разделы настроек и статистики: подложка вместо обводки, тот же радиус, что у блоков экзамена */
 .cfg-card, .dark .cfg-card,
 #screen-stats [class*="rounded-2xl"][class*="border"],
-#screen-config [class*="rounded-2xl"][class*="border"],
+:is(#screen-config, #screen-upload) [class*="rounded-2xl"][class*="border"],
 #screen-data [class*="rounded-2xl"][class*="border"] {
     border-color: transparent; background-color: var(--dg-tint); box-shadow: none; border-radius: var(--dg-r-block);
 }
@@ -2172,10 +2172,10 @@ button[onclick="openOpenQuestionsModal()"] { border-color: transparent !importan
 .cfg-option-on, .dark .cfg-option-on { background: #171717; border-color: #171717; color: #ffffff; }
 .dark .cfg-option-on { background: #f5f5f5; border-color: #f5f5f5; color: #171717; }
 .cfg-row, .dark .cfg-row { border-top-color: var(--dg-hair); }
-#screen-config input[class*="border-neutral-300"], #screen-config select[class*="border-neutral-300"],
-#screen-config textarea[class*="border-neutral-300"] { border-color: var(--dg-hair); border-radius: var(--dg-r-block); }
-#screen-config button[class*="border-neutral-300"] { border-color: transparent; background-color: var(--dg-tint); border-radius: var(--dg-r-block); }
-#screen-config [class*="border-neutral-200"][class*="rounded-xl"]:not([class*="rounded-2xl"]) { border-color: transparent; background-color: var(--dg-tint); }
+:is(#screen-config, #screen-upload) input[class*="border-neutral-300"], :is(#screen-config, #screen-upload) select[class*="border-neutral-300"],
+:is(#screen-config, #screen-upload) textarea[class*="border-neutral-300"] { border-color: var(--dg-hair); border-radius: var(--dg-r-block); }
+:is(#screen-config, #screen-upload) button[class*="border-neutral-300"] { border-color: transparent; background-color: var(--dg-tint); border-radius: var(--dg-r-block); }
+:is(#screen-config, #screen-upload) [class*="border-neutral-200"][class*="rounded-xl"]:not([class*="rounded-2xl"]) { border-color: transparent; background-color: var(--dg-tint); }
 
 /* Фильтры и действия «Карточек»: плашки без обводки, включённое состояние не меняется */
 .archive-filter:not(.archive-filter-on), .dark .archive-filter:not(.archive-filter-on),
@@ -2244,3 +2244,37 @@ button[onclick="openOpenQuestionsModal()"] { border-color: transparent !importan
    рисовались под экраном «Учёба» (z-30) и без затемнения. */
 #card-view-modal, #group-modal { z-index: 118; background: rgba(0, 0, 0, 0.55); }
 .group-confirm.hidden { display: none; }
+
+/* display:flex у .starter-exam перебивал .hidden: на главной висела пустая строка с иконкой группы */
+.starter-exam.hidden, .starter-alt.hidden, .starter-streak.hidden, .notify-hour.hidden { display: none; }
+
+/* ===== Первый запуск: вторая кнопка, проба на трёх вопросах, скрытые до первого предмета разделы ===== */
+.starter-alt {
+    width: 100%; min-height: 46px; border-radius: 16px; cursor: pointer; background: var(--dg-tint); color: inherit;
+    font: 600 14px/1.2 "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.starter-alt:active { transform: scale(0.98); }
+.starter-alt:disabled { opacity: 0.5; }
+.starter-streak { text-align: center; font-size: 12px; font-weight: 600; color: #737373; }
+body.is-newbie .nav-link[data-tab="data"], body.is-newbie .nav-link[data-tab="stats"], body.is-newbie #app-header { display: none; }
+
+#demo-modal { z-index: 118; }
+#demo-modal.hidden { display: none; }
+.demo-shell {
+    width: 100%; max-width: 448px; margin: 0 auto; flex: 1; min-height: 0; display: flex; flex-direction: column;
+    padding: calc(max(var(--tg-safe-top, 24px), env(safe-area-inset-top, 20px)) + 48px) 16px calc(max(var(--tg-safe-bottom, 16px), env(safe-area-inset-bottom, 16px)) + 16px);
+}
+.demo-head { display: flex; align-items: center; justify-content: space-between; min-height: 40px; }
+.demo-progress { font-size: 12px; font-weight: 600; color: #737373; }
+.demo-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 12px 0; }
+.demo-question { font-size: 16px; font-weight: 700; line-height: 1.4; }
+.demo-actions { min-height: 54px; }
+.demo-deck { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: var(--dg-tint); font-size: 13px; line-height: 1.4; }
+.demo-deck label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.demo-deck input { border: 0; border-radius: 10px; padding: 8px 10px; font-size: 13px; background: var(--dg-tint); color: inherit; }
+
+/* ===== Экран загрузки и напоминания ===== */
+.upload-back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 40px; padding-right: 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.upload-back .material-symbols-outlined { font-size: 20px; }
+.notify-hour { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 600; }
+.notify-hour select { min-width: 190px; }

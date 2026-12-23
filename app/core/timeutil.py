@@ -64,20 +64,30 @@ async def user_day_start(db, user_id: str) -> datetime:
     return local_midnight_utc(await get_user_timezone(db, user_id))
 
 
+STREAK_SKIP_EVERY = 7   # один пропущенный день в неделю серию не обрывает
+
+
+def count_streak(dates: set, today) -> int:
+    """Дней с занятиями в текущей серии. Сегодня ещё может быть пустым; одиночный пропуск прощается не чаще раза в неделю
+    (сам пропущенный день в счёт не идёт)."""
+    day = today if today in dates else today - timedelta(days=1)
+    streak, skipped = 0, None
+    while True:
+        if day in dates:
+            streak += 1
+        elif day - timedelta(days=1) in dates and (skipped is None or (skipped - day).days >= STREAK_SKIP_EVERY):
+            skipped = day
+        else:
+            return streak
+        day -= timedelta(days=1)
+
+
 async def streak_days(db, user_id: str) -> int:
-    """Ударный режим: сколько дней подряд (по часам пользователя) были повторения; сегодняшний день ещё может быть пустым."""
+    """Серия: дни с повторениями по часам пользователя (правила — count_streak)."""
     from app.database.models import ReviewLog
     tz_name = await get_user_timezone(db, user_id)
     times = (await db.execute(
         select(ReviewLog.review_time).where(ReviewLog.user_id == user_id,
                                             ReviewLog.review_time >= local_midnight_utc(tz_name, days_back=60))
     )).scalars().all()
-    dates = {to_local_date(t, tz_name) for t in times if t}
-    day = local_now(tz_name).date()
-    if day not in dates:
-        day -= timedelta(days=1)
-    streak = 0
-    while day in dates:
-        streak += 1
-        day -= timedelta(days=1)
-    return streak
+    return count_streak({to_local_date(t, tz_name) for t in times if t}, local_now(tz_name).date())

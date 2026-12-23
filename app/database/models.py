@@ -185,6 +185,8 @@ class UserSetting(Base):
     experiment_phase = Column(Integer, default=1, nullable=False)
     open_mode = Column(String(16), default="auto", nullable=True)  # auto | exam | off: доля вопросов с письменным ответом
     timezone = Column(String(64), nullable=True)  # IANA, например Europe/Moscow: границы суток и уведомления
+    notify_mode = Column(String(8), nullable=True)   # напоминания: daily | rare | off (пусто = daily), см. app/services/notifications.py
+    notify_hour = Column(Integer, nullable=True)     # час по местному времени (пусто = когда человек обычно занимается)
     plan = Column(String(12), nullable=True)      # free | paid (пусто = free); пока нет оплаты, выставляет администратор
     plan_until = Column(DateTime, nullable=True)  # платный тариф действует до этого момента (пусто = без срока)
     # Свой ключ ИИ (OpenAI-совместимый API): нарезка за счёт пользователя. Ключ хранится зашифрованным (app/services/user_ai_key.py)

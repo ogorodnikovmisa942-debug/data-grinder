@@ -1,13 +1,14 @@
 # app/api/endpoints/settings_router.py
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database.session import get_db
 from app.database.models import UserSetting
 from app.services.generation_worker import is_deepseek_offpeak
+from app.services.notifications import NOTIFY_HOUR_MAX, NOTIFY_HOUR_MIN
 from app.services.card_db_sync import check_experiment_lock, get_user_experiment_status
 from app.core.auth import get_current_user_id
 from app.core.config import settings
@@ -21,6 +22,11 @@ class ConfigUpdate(BaseModel):
     focus_mode_default: bool = False
     target_retention: float | None = 0.9
     assoc_preference: str | None = "acoustic"
+
+
+class NotifyIn(BaseModel):
+    mode: Literal["daily", "rare", "off"]
+    hour: Optional[int] = Field(None, ge=NOTIFY_HOUR_MIN, le=NOTIFY_HOUR_MAX)   # пусто — когда человек обычно занимается
 
 
 class TimezoneIn(BaseModel):
@@ -45,6 +51,22 @@ async def set_timezone(
     setting.timezone = tz
     await db.commit()
     return {"status": "success", "timezone": tz}
+
+
+@router.post("/config/notify")
+async def set_notify(
+    payload: NotifyIn,
+    current_user: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db)
+):
+    """Напоминания в Telegram: раз в день, реже или никогда, и в какой час."""
+    setting = (await db.execute(select(UserSetting).filter(UserSetting.user_id == current_user))).scalar_one_or_none()
+    if not setting:
+        setting = UserSetting(user_id=current_user, daily_limit=10, subject_limits={"all": 10})
+        db.add(setting)
+    setting.notify_mode, setting.notify_hour = payload.mode, payload.hour
+    await db.commit()
+    return {"notify_mode": payload.mode, "notify_hour": payload.hour}
 
 
 # --- 3. НАСТРОЙКИ ПОЛЬЗОВАТЕЛЯ ИЗ ТАБЛИЦЫ БД ---
@@ -86,6 +108,8 @@ async def get_config(
         "experiment_phase": phase,
         "is_experiment_locked": bool(is_part and phase == 1),
         "has_ai_key": own_key,
+        "notify_mode": (setting.notify_mode if setting else None) or "daily",
+        "notify_hour": setting.notify_hour if setting else None,
         **_import_schedule(current_user, own_key),
     }
 

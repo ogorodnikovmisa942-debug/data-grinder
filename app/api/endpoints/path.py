@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user_id
+from app.core.timeutil import streak_days
 from app.core.config import settings
 from app.database.models import KnowledgeNode, Card, LearningEvent, LearnerContext, utc_now
 from app.database.session import get_db
@@ -102,7 +103,8 @@ async def get_next_step(
 ):
     """Следующий шаг занятия: review | cards | lesson | practice | done."""
     done_steps = [t for t in done.split(",") if t in RUN_STEP_LIMITS or t in EXAM_STEP_LIMITS]
-    return await next_path_step(db, current_user, subject, done_steps, scope=scope, extra=extra)
+    step = await next_path_step(db, current_user, subject, done_steps, scope=scope, extra=extra)
+    return {**step, "streak": await streak_days(db, current_user)}
 
 
 @router.get("/path/{subject}/day")
