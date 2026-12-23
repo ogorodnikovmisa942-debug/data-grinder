@@ -104,7 +104,8 @@ async def generate_practice_session(
             wrong = [d for d in (c.distractors or []) if d]
             if len(wrong) < 2:
                 continue
-            options = [strip_blur_markup(c.translation)] + wrong[:3]
+            # Точка в конце есть обычно только у верного ответа и выдавала бы его
+            options = [o.strip().removesuffix(".") for o in [strip_blur_markup(c.translation)] + wrong[:3]]
             random.shuffle(options)
             pi = PracticeItem(
                 item_id=str(uuid.uuid4()),

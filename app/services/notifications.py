@@ -16,13 +16,15 @@ from app.database.session import AsyncSessionLocal
 from app.database.models import UserSession, UserSetting, ReviewLog, Card, utc_now
 from app.core.timeutil import local_now, streak_days, to_local_date
 from app.core.config import settings
+from app.services.duels import send_duel_notices
 from app.services.exam_prep import exam_reminders, exam_reminder_text
 from app.services.knowledge_path import RUN_REVIEW_BATCH
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.client.session.aiohttp import AiohttpSession
 
-async def send_telegram_alert(chat_id: str, text: str, bot: Bot = None, settings_button: bool = False):
+async def send_telegram_alert(chat_id: str, text: str, bot: Bot = None, settings_button: bool = False,
+                              open_button: tuple[str, str] = ("[ОТКРЫТЬ КАРТОЧКИ]", "")):
     if not settings.TELEGRAM_BOT_TOKEN or settings.TELEGRAM_BOT_TOKEN == "placeholder_bot_token":
         print(f"[Notifier] Пропуск отправки (токен не настроен): {text}")
         return
@@ -35,7 +37,7 @@ async def send_telegram_alert(chat_id: str, text: str, bot: Bot = None, settings
             created_locally = True
         
         # Создаем разметку с кнопкой запуска Mini App
-        rows = [[InlineKeyboardButton(text="[ОТКРЫТЬ КАРТОЧКИ]", web_app=WebAppInfo(url=settings.WEBAPP_URL))]]
+        rows = [[InlineKeyboardButton(text=open_button[0], web_app=WebAppInfo(url=f"{settings.WEBAPP_URL}{open_button[1]}"))]]
         if settings_button:
             rows.append([InlineKeyboardButton(text="Реже или выключить", web_app=WebAppInfo(url=f"{settings.WEBAPP_URL}#notify"))])
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
@@ -201,4 +203,8 @@ async def notification_scheduler_loop():
     print("[Notifier] Фоновый планировщик уведомлений успешно запущен.")
     while True:
         await check_and_send_alerts()
+        try:
+            await send_duel_notices()
+        except Exception as e:
+            print(f"[Notifier] Ошибка сообщений о дуэлях: {e}")
         await asyncio.sleep(60)  # Проверяем раз в минуту

@@ -213,7 +213,8 @@ async def run_sqlite_pragma_migrations(engine: AsyncEngine) -> None:
         res_us = await db.execute(text("PRAGMA table_info(user_settings)"))
         columns_us = [row[1] for row in res_us.fetchall()]
         for col, ddl in (("ai_key_enc", "TEXT"), ("ai_base_url", "VARCHAR(200)"), ("ai_model", "VARCHAR(64)"),
-                         ("notify_mode", "VARCHAR(8)"), ("notify_hour", "INTEGER")):
+                         ("notify_mode", "VARCHAR(8)"), ("notify_hour", "INTEGER"),
+                         ("duel_taunts_off", "BOOLEAN")):
             if columns_us and col not in columns_us:
                 await db.execute(text(f"ALTER TABLE user_settings ADD COLUMN {col} {ddl}"))
 
