@@ -1,0 +1,18 @@
+    <!-- Проба для новичка: три вопроса готовой колоды без загрузки и записи прогресса (15_welcome.js) -->
+    <div id="demo-modal" role="dialog" aria-modal="true" aria-label="Проба: три вопроса" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden">
+        <div class="demo-shell">
+            <div class="demo-head">
+                <span id="demo-progress" class="demo-progress"></span>
+                <button type="button" onclick="closeDemo()" aria-label="Закрыть" class="card-view-close"><span class="material-symbols-outlined">close</span></button>
+            </div>
+            <div class="demo-body">
+                <div class="lesson-row">
+                    <div class="lesson-cat-wrap shrink-0"><pre id="demo-cat" class="lesson-cat font-mono text-primary" aria-hidden="true"></pre></div>
+                    <div class="lesson-bubble relative flex-1 min-w-0 rounded-2xl px-4 py-3 bg-neutral-100 dark:bg-neutral-800/80"><p id="demo-say" class="text-sm leading-relaxed" aria-live="polite"></p></div>
+                </div>
+                <p id="demo-question" class="demo-question"></p>
+                <div id="demo-options" class="lesson-options"></div>
+            </div>
+            <div id="demo-actions" class="demo-actions"></div>
+        </div>
+    </div>

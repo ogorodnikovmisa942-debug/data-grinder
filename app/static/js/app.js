@@ -1665,7 +1665,7 @@ function bindDOMPointers() {
             if (typeof checkTodayPracticeStats === 'function') checkTodayPracticeStats(currentSubject);
             if (currentTab === 'data') loadDataTab();
             if (currentTab === 'stats') loadStatsTab();
-            if (currentTab === 'config') loadConfigTab(); 
+            if (currentTab === 'config' || currentTab === 'upload') loadConfigTab();
         };
     }
     
@@ -3552,7 +3552,7 @@ window.switchTab = function(targetTab) {
     try {
         if (targetTab === 'data' && typeof loadDataTab === 'function') loadDataTab(); 
         if (targetTab === 'stats' && typeof loadStatsTab === 'function') loadStatsTab(); 
-        if (targetTab === 'config' && typeof loadConfigTab === 'function') loadConfigTab();
+        if ((targetTab === 'config' || targetTab === 'upload') && typeof loadConfigTab === 'function') loadConfigTab();
     } catch (tabSwitchErr) {
         console.error("[Tab Content Load Error]", tabSwitchErr);
     }
@@ -4085,6 +4085,7 @@ async function loadConfigTab() {
 
         window.isExperimentPhase1 = Boolean(data && data.is_experiment_locked);
         applyImportSchedule(data);
+        renderNotifySettings(data.notify_mode, data.notify_hour);
 
         // Индикатор Фазы 1 эксперимента в заголовке
         const phaseBadge = document.getElementById('config-phase-badge');
@@ -4143,6 +4144,46 @@ function renderPresetButtonsDOM(activeLimit) {
         btn.title = locked ? 'Во время Фазы 1 эксперимента — 10 карточек в день' : '';
     });
 }
+
+// --- Напоминания: режим и час. Пустой час — «когда обычно занимаюсь» (сервер считает по истории) ---
+const notifyState = { mode: 'daily', hour: null };
+
+function renderNotifySettings(mode, hour) {
+    notifyState.mode = mode || 'daily';
+    notifyState.hour = hour ?? null;
+    ['daily', 'rare', 'off'].forEach(m => {
+        const btn = document.getElementById(`btn-notify-${m}`);
+        if (btn) {
+            btn.classList.toggle('cfg-option-on', m === notifyState.mode);
+            btn.setAttribute('aria-pressed', String(m === notifyState.mode));
+        }
+    });
+    const row = document.getElementById('notify-hour-row');
+    if (row) row.classList.toggle('hidden', notifyState.mode === 'off');
+    const sel = document.getElementById('notify-hour');
+    if (!sel) return;
+    if (!sel.options.length) {
+        sel.add(new Option('Когда обычно занимаюсь', ''));
+        for (let h = 8; h <= 21; h++) sel.add(new Option(`${h}:00`, String(h)));
+    }
+    sel.value = notifyState.hour === null ? '' : String(notifyState.hour);
+}
+
+async function saveNotifySettings(mode, hour) {
+    const before = { ...notifyState };
+    renderNotifySettings(mode, hour);
+    try {
+        const res = await apiFetch('/api/config/notify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, hour })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (_) {
+        renderNotifySettings(before.mode, before.hour);
+        showToast('Не удалось сохранить. Проверьте связь.', 'error');
+    }
+}
+window.setNotifyMode = mode => saveNotifySettings(mode, notifyState.hour);
+window.setNotifyHour = value => saveNotifySettings(notifyState.mode, value === '' ? null : Number(value));
 
 async function setIntensityPreset(limit) {
     if (window.isExperimentPhase1) {
@@ -4244,6 +4285,8 @@ async function loadDynamicSubjects() {
         }
         const subjectNames = {};      // названия предметов — ровно как ввёл пользователь
         window.knownSubjectsCount = subjects.length;
+        // Пока предметов нет, «Карточки», «Статистика» и выбор предмета пусты — новичку их не показываем
+        document.body.classList.toggle('is-newbie', !!window.knownSubjectsLoaded && !subjects.length);
 
         // 1. Селекторы фильтрации карточек/тренировок
         const getSubSlug = (sub) => typeof sub === 'string' ? sub : (sub?.slug || sub?.name || String(sub || ''));
@@ -4685,6 +4728,14 @@ window.checkDeepLinkOrHash = async function() {
     // Приглашение в учебную группу: start_param вида g_<код> (один раз за запуск)
     if (typeof window.joinGroupFromStartParam === 'function') await window.joinGroupFromStartParam();
 
+    // Кнопка «Реже или выключить» под напоминанием
+    if (/^#notify\b/i.test(hash)) {
+        switchTab('config');
+        const card = document.getElementById('notify-card');
+        if (card) card.scrollIntoView({ block: 'start' });
+        return;
+    }
+
     // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
     // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);
@@ -5022,7 +5073,7 @@ window.handleQueuedJob = function(data, statusEl) {
                 checkNightQueueStatus();
                 const readySubject = thisJob.subject || data.subject;
                 // Ждал на экране загрузки — сразу к первому шагу; ушёл учить другое — не выдёргиваем, только сообщаем
-                if (currentTab === 'config') await window.openReadySubject(readySubject);
+                if (currentTab === 'upload') await window.openReadySubject(readySubject);
                 else {
                     if (typeof loadDynamicSubjects === 'function') loadDynamicSubjects();
                     if (typeof showToast === 'function') showToast(`Готово: «${subjectLabel(readySubject)}» можно учить`);
@@ -7046,7 +7097,7 @@ window.submitSubjectRename = async function() {
                 await loadSubjectsManagerList();
             }
             
-            if (currentTab === 'config') await loadConfigTab();
+            if (currentTab === 'config' || currentTab === 'upload') await loadConfigTab();
             if (currentTab === 'data') await loadArchiveData();
             if (currentTab === 'stats') await loadStatsTab();
             await fetchActiveSession();
@@ -7101,7 +7152,7 @@ window.deleteSubjectByName = async function(subjectSlug) {
                 await loadSubjectsManagerList();
             }
             
-            if (currentTab === 'config') await loadConfigTab();
+            if (currentTab === 'config' || currentTab === 'upload') await loadConfigTab();
             if (currentTab === 'data') await loadArchiveData();
             if (currentTab === 'stats') await loadStatsTab();
             await fetchActiveSession();
@@ -12906,9 +12957,10 @@ window.startPathRun = function() {
     const sub = activeRunSubject();
     const p = starterPreview;
     // Первый запуск / пустой предмет / карточки без плана тем: кнопка ведёт туда, о чём сказал кот
-    const welcomeStillValid = p && p.action === 'upload' && !p.subject && !window.knownSubjectsCount;
+    const welcomeStillValid = p && !p.subject && !window.knownSubjectsCount;
     if (p && p.action && (welcomeStillValid || (p.subject && p.subject === sub))) {
-        if (p.action === 'upload') openMaterialUpload();
+        if (p.action === 'demo') openDemo(p.deck);
+        else if (p.action === 'upload') openMaterialUpload();
         else if (p.action === 'learn_new' && typeof startSession === 'function') startSession('new');
         return;
     }
@@ -12947,7 +12999,7 @@ function renderStarterExam(exam) {
     if (!el || !text) return;
     el.classList.toggle('starter-exam-on', !!exam.active);
     if (!exam.active) {
-        text.textContent = 'Готовитесь к экзамену или зачёту? Загрузите вопросы';
+        text.textContent = 'Есть список вопросов к экзамену?';
     } else if (exam.status === 'matching') {
         text.textContent = 'Разбираю билеты…';
     } else if (exam.status === 'failed') {
@@ -12991,8 +13043,28 @@ window.switchToPrioritySubject = function() {
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
 
-const STARTER_WELCOME_TEXT = 'Привет! Я помогу подготовиться к экзамену. Загрузите учебник, конспект или лекцию — '
-    + 'разложу материал на темы, уроки и карточки и составлю план по дням. Потом можно добавить билеты.';
+const STARTER_WELCOME_TEXT = 'Привет! Помогаю подготовиться к экзамену: задаю вопросы, замечаю, что вы забываете, '
+    + 'и возвращаю это в нужный день.';
+
+// Первый запуск: сначала попробовать на трёх вопросах готовой колоды; колод нет — сразу к загрузке своего
+async function renderWelcome() {
+    let deck = null;
+    try { deck = ((await apiGetJson('/api/decks', { ttl: 60000 })).decks || [])[0] || null; } catch (_) { /* останется загрузка */ }
+    if (window.knownSubjectsCount) return;          // пока ждали ответ, предмет появился
+    starterPreview = { action: deck ? 'demo' : 'upload', deck, subject: '', at: Date.now() };
+    renderStarter({
+        say: deck ? `${STARTER_WELCOME_TEXT} Посмотрите на трёх вопросах, как это работает.` : `${STARTER_WELCOME_TEXT} Загрузите учебник, конспект или лекцию.`,
+        emo: 'talk', goLabel: deck ? 'Попробовать: 3 вопроса' : 'Загрузить материал', welcome: true, alt: !!deck
+    });
+}
+
+// Серия — тихая строка, а не кнопка: видна с двух дней (один пропуск в неделю сервер прощает)
+function renderStarterStreak(streak) {
+    const el = document.getElementById('starter-streak');
+    if (!el) return;
+    el.classList.toggle('hidden', !(streak >= 2));
+    el.textContent = streak >= 2 ? `Серия: ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')}` : '';
+}
 
 // Сколько карточек в колоде и сколько новых можно взять сегодня (для предметов без «Пути знаний»)
 async function starterDeckState(subject) {
@@ -13002,22 +13074,18 @@ async function starterDeckState(subject) {
     } catch (_) { return null; }
 }
 
-// Загрузка материала живёт в «Настройках»: открываем вкладку сразу на нужном блоке.
-// Если предметов ещё нет — сразу поле «Новый предмет», чтобы не искать его в списке.
+// Загрузка материала — отдельный экран (screen_upload.html). Предметов ещё нет — выбран «Новый предмет»;
+// фокус в поле не ставим: название необязательно, а клавиатура закрыла бы кнопку «Выбрать файл»
 window.openMaterialUpload = function() {
-    if (typeof switchTab === 'function') switchTab('config');
-    setTimeout(() => {
-        // Вся карточка «Добавить материал» с заголовком, а не середина формы
-        const inner = document.getElementById('slicing-controls-container');
-        const box = inner ? inner.parentElement : null;
-        if (box && box.scrollIntoView) box.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-        const sel = document.getElementById('import-target-subject');
-        const input = document.getElementById('import-new-subject-input');
-        if (sel && !window.knownSubjectsCount) {
-            sel.value = '__new__';
-            if (input) { input.classList.remove('hidden'); input.focus({ preventScroll: true }); }
-        }
-    }, 120);
+    if (typeof switchTab === 'function') switchTab('upload');
+    const screen = document.getElementById('screen-upload');
+    if (screen) screen.scrollTop = 0;
+    const sel = document.getElementById('import-target-subject');
+    const input = document.getElementById('import-new-subject-input');
+    if (sel && !window.knownSubjectsCount) {
+        sel.value = '__new__';
+        if (input) input.classList.remove('hidden');
+    }
 };
 
 // Плитка не повторяет главную кнопку («Учить новое» дважды), а пустой ряд плиток не показывается
@@ -13037,10 +13105,13 @@ function syncStarterTiles() {
 }
 window.syncStarterTiles = syncStarterTiles;
 
-function renderStarter({ say, emo, step, goLabel, goEnabled = true, welcome = false }) {
+function renderStarter({ say, emo, step, goLabel, goEnabled = true, welcome = false, alt = false }) {
     if (typeof setCatWidget === 'function') setCatWidget('starter-cat', 'starter-say', emo || 'idle', say);
     const panel = document.querySelector('#session-starter .starter-panel');
     if (panel) panel.classList.toggle('starter-welcome', welcome);
+    const altBtn = document.getElementById('btn-starter-alt');
+    if (altBtn) altBtn.classList.toggle('hidden', !alt);
+    if (welcome) renderStarterStreak(0);
     const cat = document.getElementById('starter-cat');
     if (cat) cat.classList.remove('intro-cat');
     const card = document.getElementById('starter-step');
@@ -13074,8 +13145,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
     if (!subject || subject === 'all') {
         // Список предметов мог ещё не загрузиться — пробуем чуть позже
         if (window.knownSubjectsLoaded && !window.knownSubjectsCount) {
-            starterPreview = { action: 'upload', subject: '', at: Date.now() };
-            renderStarter({ say: STARTER_WELCOME_TEXT, emo: 'talk', goLabel: 'Загрузить материал', welcome: true });
+            await renderWelcome();
             return;
         }
         // Приветствие — только когда список точно загружен и пуст: при сбое сети старому пользователю его не показываем
@@ -13091,6 +13161,7 @@ window.refreshPathRunButton = async function(attempt = 0) {
         const scope = exam.active && exam.status === 'ready' && exam.phase !== 'past' ? 'exam' : 'day';
         const step = await apiGetJson(`/api/path/${encodeURIComponent(subject)}/next?scope=${scope}`, { ttl: 15000 });
         starterPreview = { subject, step, scope, at: Date.now() };
+        renderStarterStreak(step.streak || 0);
         if (scope === 'exam' && step.type === 'done') {
             const ex = examDoneView(step);
             renderStarter({ say: ex.say, emo: 'happy', goLabel: ex.goLabel });
@@ -13187,7 +13258,7 @@ function daySayText(mood, t) {
     const pool = DAY_LINES[mood] || DAY_LINES.good;
     let line = pool[Math.floor(Math.random() * pool.length)];
     const streak = t.streak || 0;
-    if (streak >= 2) line += ` ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')} подряд — не ломайте цепочку.`;
+    if (streak >= 2) line += ` Серия: ${streak} ${pathRunPlural(streak, 'день', 'дня', 'дней')}.`;
     return line;
 }
 
@@ -15162,3 +15233,83 @@ window.joinGroupFromStartParam = async function() {
         groupJoinHandled = false;     // сети не было — попробуем при следующем открытии
     }
 };
+// ============================================================================
+// ПЕРВЫЙ ЗАПУСК: проба на трёх вопросах готовой колоды. Ничего не загружает и не пишет в прогресс;
+// в конце — учить эту колоду (с датой экзамена) или загрузить своё.
+// ============================================================================
+
+const demoState = { deck: null, questions: [], idx: 0, right: 0 };
+
+function demoButton(text, onclick, primary = true) {
+    return oqEl('button', { type: 'button', class: primary ? 'starter-go' : 'starter-alt', text, onclick });
+}
+
+window.openDemo = async function(deck) {
+    const modal = document.getElementById('demo-modal');
+    if (!modal || !deck) return openMaterialUpload();
+    try {
+        const data = await apiGetJson(`/api/decks/${encodeURIComponent(deck.id)}/sample`, { ttl: 600000 });
+        if (!(data.questions || []).length) return openMaterialUpload();
+        Object.assign(demoState, { deck, questions: data.questions, idx: 0, right: 0 });
+    } catch (_) {
+        showToast('Не удалось открыть вопросы. Проверьте связь.', 'error');
+        return;
+    }
+    modal.classList.remove('hidden');
+    renderDemoQuestion();
+};
+
+window.closeDemo = function() {
+    const modal = document.getElementById('demo-modal');
+    if (modal) modal.classList.add('hidden');
+};
+
+function renderDemoQuestion() {
+    const q = demoState.questions[demoState.idx];
+    document.getElementById('demo-progress').textContent = `Вопрос ${demoState.idx + 1} из ${demoState.questions.length}`;
+    setCatWidget('demo-cat', 'demo-say', 'talk', demoState.idx ? 'Следующий.' : `Тема — «${demoState.deck.subject}». Не знаете её? Просто угадывайте: после своей попытки ответ запоминается лучше.`);
+    document.getElementById('demo-question').textContent = q.question;
+    const box = document.getElementById('demo-options');
+    box.replaceChildren(...q.options.map((text, i) => oqEl('button', {
+        type: 'button', class: 'lesson-option w-full text-left rounded-xl text-sm cursor-pointer', text, onclick: () => answerDemo(i)
+    })));
+    document.getElementById('demo-actions').replaceChildren();
+}
+
+function answerDemo(choice) {
+    const q = demoState.questions[demoState.idx];
+    const ok = choice === q.answer;
+    if (ok) demoState.right++;
+    if (typeof triggerHaptic === 'function') triggerHaptic('light');
+    document.querySelectorAll('#demo-options .lesson-option').forEach((btn, i) => {
+        btn.disabled = true;
+        btn.classList.add(i === q.answer ? 'lesson-option-correct' : (i === choice ? 'lesson-option-wrong' : 'lesson-option-dim'));
+    });
+    setCatWidget('demo-cat', 'demo-say', ok ? 'happy' : 'think', `${ok ? 'Верно.' : 'Не угадали, так и задумано.'} ${q.why}`);
+    const last = demoState.idx === demoState.questions.length - 1;
+    document.getElementById('demo-actions').replaceChildren(demoButton('Дальше', () => {
+        if (last) return renderDemoFinish();
+        demoState.idx++;
+        renderDemoQuestion();
+    }));
+}
+
+function renderDemoFinish() {
+    const { deck, right, questions } = demoState;
+    document.getElementById('demo-progress').textContent = 'Готово';
+    setCatWidget('demo-cat', 'demo-say', 'happy', `Угадали ${right} из ${questions.length}. Дальше так же: короткий урок, вопросы, а забытое вернётся в тот день, когда пора повторить.`);
+    document.getElementById('demo-question').textContent = 'Что будем учить?';
+    const date = oqEl('input', { type: 'date', value: readyDeckDefaultDate(deck.exam_days), min: new Date().toISOString().slice(0, 10), 'aria-label': 'Дата экзамена' });
+    const learn = demoButton('Учить эту колоду', async () => {
+        await importReadyDeck(deck, date.value, learn);
+        if (window.knownSubjectsCount) closeDemo();
+    }, false);
+    document.getElementById('demo-options').replaceChildren(oqEl('div', { class: 'demo-deck' }, [
+        oqEl('b', { text: deck.title }),
+        oqEl('span', { text: `${deckTopics(deck.topics)}, ${deckCards(deck.cards)}. Бесплатно.` }),
+        oqEl('label', {}, ['Дата экзамена', date]),
+        learn
+    ]));
+    document.getElementById('demo-actions').replaceChildren(
+        demoButton('Загрузить свой материал', () => { closeDemo(); openMaterialUpload(); }));
+}

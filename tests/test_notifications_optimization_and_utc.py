@@ -153,8 +153,8 @@ async def test_check_and_send_alerts_grouped_queries_no_n_plus_1():
         await db.commit()
 
     mock_send = AsyncMock()
-    # Фиксируем «сейчас» в дневное время по Москве (13:00), чтобы тихие часы не делали тест зависимым от часа запуска
-    noon = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    # Фиксируем «сейчас» на 18:00 МСК — час напоминания по умолчанию, чтобы тест не зависел от часа запуска
+    noon = now.replace(hour=15, minute=0, second=0, microsecond=0)
     with patch("app.services.notifications.send_telegram_alert", mock_send), \
          patch("app.services.notifications.utc_now", return_value=noon):
         await check_and_send_alerts()
@@ -181,12 +181,12 @@ def test_quiet_hours_boundaries():
 
 
 @pytest.mark.asyncio
-async def test_no_instant_alert_at_night_and_learning_steps_do_not_count():
+async def test_no_alert_at_night_and_learning_steps_do_not_count():
     """Ночью (по поясу пользователя) пуш не уходит; шаги заучивания (state 1/3, минуты назад) в счётчик не входят."""
     uid = "test_user_night_1"
     real_now = utc_now()
     night_utc = real_now.replace(hour=20, minute=30, second=0, microsecond=0)   # 23:30 МСК
-    day_utc = real_now.replace(hour=10, minute=0, second=0, microsecond=0)      # 13:00 МСК
+    evening_utc = real_now.replace(hour=15, minute=0, second=0, microsecond=0)  # 18:00 МСК: час по умолчанию
 
     async with AsyncSessionLocal() as db:
         db.add(UserSession(telegram_id=uid, user_id=uid, last_due_count=0))
@@ -198,27 +198,149 @@ async def test_no_instant_alert_at_night_and_learning_steps_do_not_count():
                  state=2, next_review=night_utc - timedelta(days=1)),
             # только что провалена: ждёт шага заучивания через 5 минут, для пуша это не «просрочка»
             Card(phrase_id=ph.id, user_id=uid, subject="night_sub", text="step", translation="x",
-                 state=3, next_review=day_utc - timedelta(minutes=10)),
+                 state=3, next_review=evening_utc - timedelta(minutes=10)),
         ])
         await db.commit()
 
     try:
-        mock_send = AsyncMock()
-        with patch("app.services.notifications.send_telegram_alert", mock_send), \
-             patch("app.services.notifications.utc_now", return_value=night_utc):
-            await check_and_send_alerts()
-        assert not any(c.args and c.args[0] == uid for c in mock_send.call_args_list)
-
-        mock_send = AsyncMock()
-        with patch("app.services.notifications.send_telegram_alert", mock_send), \
-             patch("app.services.notifications.utc_now", return_value=day_utc):
-            await check_and_send_alerts()
-        mine = [c for c in mock_send.call_args_list if c.args and c.args[0] == uid]
-        assert len(mine) == 1 and "1 шт." in mine[0].args[1]   # считается только настоящая просрочка
+        assert await _sent_to(uid, night_utc) == []
+        mine = await _sent_to(uid, evening_utc)
+        assert len(mine) == 1 and "1 карточка" in mine[0]   # считается только настоящая просрочка
     finally:
-        async with AsyncSessionLocal() as db:
-            from sqlalchemy import delete
-            await db.execute(delete(Card).filter(Card.user_id == uid))
-            await db.execute(delete(Phrase).filter(Phrase.user_id == uid))
-            await db.execute(delete(UserSession).filter(UserSession.telegram_id == uid))
-            await db.commit()
+        await _cleanup(uid)
+
+
+async def _sent_to(uid, now):
+    mock_send = AsyncMock()
+    with patch("app.services.notifications.send_telegram_alert", mock_send), \
+         patch("app.services.notifications.utc_now", return_value=now):
+        await check_and_send_alerts()
+    return [c.args[1] for c in mock_send.call_args_list if c.args[0] == uid]
+
+
+async def _cleanup(uid):
+    from sqlalchemy import delete
+    from app.database.models import ExamPlan, UserSetting
+    async with AsyncSessionLocal() as db:
+        for model in (ReviewLog, Card, Phrase, UserSetting, ExamPlan):
+            await db.execute(delete(model).filter(model.user_id == uid))
+        await db.execute(delete(UserSession).filter(UserSession.telegram_id == uid))
+        await db.commit()
+
+
+NOW = datetime(2026, 12, 16, 15, 0)     # 18:00 МСК
+
+
+async def _seed(uid, last_review=None, mode=None, hour=None, due=40):
+    from app.database.models import UserSetting
+    await _cleanup(uid)
+    async with AsyncSessionLocal() as db:
+        db.add_all([UserSession(telegram_id=uid, user_id=uid),
+                    UserSetting(user_id=uid, notify_mode=mode, notify_hour=hour)])
+        ph = Phrase(user_id=uid, subject="s", text="T")
+        db.add(ph)
+        await db.flush()
+        cards = [Card(phrase_id=ph.id, user_id=uid, subject="s", text=f"c{i}", translation="x", state=2,
+                      next_review=NOW - timedelta(days=1)) for i in range(due)]
+        db.add_all(cards)
+        await db.flush()
+        if last_review:
+            db.add(ReviewLog(card_id=cards[0].id, user_id=uid, rating=3, review_time=last_review))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_at_most_one_reminder_a_day_and_it_offers_a_small_step():
+    uid = "notif_daily"
+    await _seed(uid, last_review=NOW - timedelta(days=1))
+    try:
+        sent = []
+        for minutes in range(0, 24 * 60, 30):
+            sent += await _sent_to(uid, NOW.replace(hour=0) + timedelta(minutes=minutes))
+        assert len(sent) == 1
+        assert "15 карточек" in sent[0] and "40" not in sent[0]      # первый подход, а не весь долг
+    finally:
+        await _cleanup(uid)
+
+
+@pytest.mark.asyncio
+async def test_no_reminder_when_already_studied_today_or_switched_off():
+    uid = "notif_skip"
+    try:
+        await _seed(uid, last_review=NOW - timedelta(hours=6), hour=18)
+        assert await _sent_to(uid, NOW) == []
+        await _seed(uid, last_review=NOW - timedelta(days=1), mode="off")
+        assert await _sent_to(uid, NOW) == []
+    finally:
+        await _cleanup(uid)
+
+
+@pytest.mark.asyncio
+async def test_reminder_comes_at_the_chosen_or_usual_hour():
+    uid = "notif_hour"
+    try:
+        await _seed(uid, last_review=NOW - timedelta(days=1), hour=12)
+        assert await _sent_to(uid, NOW) == []
+        assert len(await _sent_to(uid, NOW.replace(hour=9))) == 1            # 12:00 МСК
+        await _seed(uid, last_review=(NOW - timedelta(days=1)).replace(hour=17, minute=40))   # занимается в 20 МСК
+        assert await _sent_to(uid, NOW) == []
+        assert len(await _sent_to(uid, NOW.replace(hour=17))) == 1
+    finally:
+        await _cleanup(uid)
+
+
+@pytest.mark.asyncio
+async def test_reminders_fade_out_for_those_who_left():
+    """Последнее занятие — день 0: пишем на 1-й и 2-й день, потом раз в три дня, с 14-го молчим."""
+    uid = "notif_fade"
+    await _seed(uid, last_review=NOW, hour=18)
+    try:
+        days = [d for d in range(0, 40) if await _sent_to(uid, NOW + timedelta(days=d))]
+        assert days == [1, 2, 5, 8, 11]
+        await _seed(uid, last_review=NOW, hour=18, mode="rare")
+        assert [d for d in range(0, 40) if await _sent_to(uid, NOW + timedelta(days=d))] == [1, 4, 7, 10, 13]
+    finally:
+        await _cleanup(uid)
+
+
+@pytest.mark.asyncio
+async def test_exam_day_reminder_comes_in_the_morning():
+    uid = "notif_exam"
+    await _seed(uid, last_review=NOW - timedelta(days=1), hour=20)
+    info = {uid: [{"subject": "право <1>", "title": "Б", "exam_date": NOW.date(), "tickets": 4, "not_strong": 1,
+                   "created_at": NOW - timedelta(days=9)}]}
+    try:
+        with patch("app.services.notifications.exam_reminders", AsyncMock(return_value=info)):
+            sent = await _sent_to(uid, NOW.replace(hour=6))                 # 09:00 МСК
+        assert len(sent) == 1 and sent[0].startswith("Сегодня экзамен")
+        assert "&lt;1&gt;" in sent[0]                                        # текст уходит как HTML
+    finally:
+        await _cleanup(uid)
+
+
+def test_streak_forgives_one_missed_day_a_week():
+    from datetime import date
+    from app.core.timeutil import count_streak
+    today = date(2026, 12, 16)
+    back = lambda *days: {today - timedelta(days=d) for d in days}  # noqa: E731
+    assert count_streak(set(), today) == 0
+    assert count_streak(back(1, 2, 3), today) == 3            # сегодня ещё пусто
+    assert count_streak(back(0, 1, 3, 4), today) == 4         # один пропуск прощён, в счёт не идёт
+    assert count_streak(back(2, 3), today) == 2               # вчера пропустил — серия ещё жива
+    assert count_streak(back(3, 4), today) == 0               # два пропуска подряд
+    assert count_streak(back(0, 2, 4, 5), today) == 2         # второй пропуск за неделю обрывает
+    assert count_streak(back(0, 2, 3, 4, 5, 6, 7, 9), today) == 8
+
+
+def test_notify_settings_are_saved_and_validated():
+    from fastapi.testclient import TestClient
+    from main import app
+    h = {"X-User-Id": "notif_settings_user"}
+    client = TestClient(app)
+    cfg = client.get("/api/config", headers=h).json()
+    assert (cfg["notify_mode"], cfg["notify_hour"]) == ("daily", None)
+    assert client.post("/api/config/notify", json={"mode": "rare", "hour": 19}, headers=h).status_code == 200
+    cfg = client.get("/api/config", headers=h).json()
+    assert (cfg["notify_mode"], cfg["notify_hour"]) == ("rare", 19)
+    assert client.post("/api/config/notify", json={"mode": "daily", "hour": 3}, headers=h).status_code == 422
+    assert client.post("/api/config/notify", json={"mode": "loud", "hour": None}, headers=h).status_code == 422

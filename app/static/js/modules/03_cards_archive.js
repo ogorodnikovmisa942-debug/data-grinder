@@ -512,6 +512,7 @@ async function loadConfigTab() {
 
         window.isExperimentPhase1 = Boolean(data && data.is_experiment_locked);
         applyImportSchedule(data);
+        renderNotifySettings(data.notify_mode, data.notify_hour);
 
         // Индикатор Фазы 1 эксперимента в заголовке
         const phaseBadge = document.getElementById('config-phase-badge');
@@ -570,6 +571,46 @@ function renderPresetButtonsDOM(activeLimit) {
         btn.title = locked ? 'Во время Фазы 1 эксперимента — 10 карточек в день' : '';
     });
 }
+
+// --- Напоминания: режим и час. Пустой час — «когда обычно занимаюсь» (сервер считает по истории) ---
+const notifyState = { mode: 'daily', hour: null };
+
+function renderNotifySettings(mode, hour) {
+    notifyState.mode = mode || 'daily';
+    notifyState.hour = hour ?? null;
+    ['daily', 'rare', 'off'].forEach(m => {
+        const btn = document.getElementById(`btn-notify-${m}`);
+        if (btn) {
+            btn.classList.toggle('cfg-option-on', m === notifyState.mode);
+            btn.setAttribute('aria-pressed', String(m === notifyState.mode));
+        }
+    });
+    const row = document.getElementById('notify-hour-row');
+    if (row) row.classList.toggle('hidden', notifyState.mode === 'off');
+    const sel = document.getElementById('notify-hour');
+    if (!sel) return;
+    if (!sel.options.length) {
+        sel.add(new Option('Когда обычно занимаюсь', ''));
+        for (let h = 8; h <= 21; h++) sel.add(new Option(`${h}:00`, String(h)));
+    }
+    sel.value = notifyState.hour === null ? '' : String(notifyState.hour);
+}
+
+async function saveNotifySettings(mode, hour) {
+    const before = { ...notifyState };
+    renderNotifySettings(mode, hour);
+    try {
+        const res = await apiFetch('/api/config/notify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, hour })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (_) {
+        renderNotifySettings(before.mode, before.hour);
+        showToast('Не удалось сохранить. Проверьте связь.', 'error');
+    }
+}
+window.setNotifyMode = mode => saveNotifySettings(mode, notifyState.hour);
+window.setNotifyHour = value => saveNotifySettings(notifyState.mode, value === '' ? null : Number(value));
 
 async function setIntensityPreset(limit) {
     if (window.isExperimentPhase1) {
@@ -671,6 +712,8 @@ async function loadDynamicSubjects() {
         }
         const subjectNames = {};      // названия предметов — ровно как ввёл пользователь
         window.knownSubjectsCount = subjects.length;
+        // Пока предметов нет, «Карточки», «Статистика» и выбор предмета пусты — новичку их не показываем
+        document.body.classList.toggle('is-newbie', !!window.knownSubjectsLoaded && !subjects.length);
 
         // 1. Селекторы фильтрации карточек/тренировок
         const getSubSlug = (sub) => typeof sub === 'string' ? sub : (sub?.slug || sub?.name || String(sub || ''));
@@ -1112,6 +1155,14 @@ window.checkDeepLinkOrHash = async function() {
     // Приглашение в учебную группу: start_param вида g_<код> (один раз за запуск)
     if (typeof window.joinGroupFromStartParam === 'function') await window.joinGroupFromStartParam();
 
+    // Кнопка «Реже или выключить» под напоминанием
+    if (/^#notify\b/i.test(hash)) {
+        switchTab('config');
+        const card = document.getElementById('notify-card');
+        if (card) card.scrollIntoView({ block: 'start' });
+        return;
+    }
+
     // Ссылка из push «Путь знаний готов»: #path_<предмет> → сразу «Учёба» этого предмета с первым шагом пути
     // (раньше открывался граф: его нужно было закрыть и ещё выбрать предмет вверху)
     const pathMatch = hash.match(/^#path_(.+)$/i);
@@ -1449,7 +1500,7 @@ window.handleQueuedJob = function(data, statusEl) {
                 checkNightQueueStatus();
                 const readySubject = thisJob.subject || data.subject;
                 // Ждал на экране загрузки — сразу к первому шагу; ушёл учить другое — не выдёргиваем, только сообщаем
-                if (currentTab === 'config') await window.openReadySubject(readySubject);
+                if (currentTab === 'upload') await window.openReadySubject(readySubject);
                 else {
                     if (typeof loadDynamicSubjects === 'function') loadDynamicSubjects();
                     if (typeof showToast === 'function') showToast(`Готово: «${subjectLabel(readySubject)}» можно учить`);

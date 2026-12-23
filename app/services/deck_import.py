@@ -111,6 +111,28 @@ def list_decks() -> list[dict]:
     return out
 
 
+SAMPLE_MAX_CHARS = 110   # проба читается с телефона за секунды: длинные вопросы и ответы не берём
+
+
+def deck_sample(deck: dict, count: int = 3) -> list[dict]:
+    """Проба колоды для новичка: по одному короткому вопросу «угадай до урока» из первых тем, без загрузки колоды.
+    Вопросы с номерами и датами не берём: их не угадать, и первое впечатление — «я ничего не знаю»."""
+    out = []
+    for topic in deck.get("topics") or []:
+        for p in topic.get("pretest") or []:
+            texts = [p.get("q"), p.get("correct"), *(p.get("wrong") or [])]
+            if len(texts) != 5 or not all(texts) or not p.get("why"):
+                continue
+            if max(map(len, texts)) > SAMPLE_MAX_CHARS or any(re.search(r"\d", t) for t in texts):
+                continue
+            check = pretest_check(p)
+            out.append({"question": p["q"], "options": check["options"], "answer": check["answer"], "why": p["why"]})
+            break
+        if len(out) >= count:
+            break
+    return out
+
+
 def deck_fingerprint(deck: dict) -> str:
     """Отпечаток колоды для Source.text_hash: одна колода = один материал, какой бы ни была версия."""
     return hashlib.sha256(f"deck:{deck['deck_id']}".encode("utf-8")).hexdigest()

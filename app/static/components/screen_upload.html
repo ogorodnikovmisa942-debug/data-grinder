@@ -1,0 +1,215 @@
+        <!-- Экран загрузки: свой материал, готовые колоды, свой ключ ИИ. Открывается openMaterialUpload(), в нижнем меню его нет -->
+        <div id="screen-upload" class="app-screen hidden flex-1 flex flex-col w-full min-h-0 justify-start gap-md pt-md overflow-y-auto">
+            <button type="button" onclick="switchTab('train')" class="upload-back shrink-0">
+                <span class="material-symbols-outlined">arrow_back</span>
+                <span>Назад</span>
+            </button>
+
+            <!-- СЕКЦИЯ 2: СОЗДАНИЕ КАРТОЧЕК С ПОМОЩЬЮ ИИ (DEEPSEEK V4.1 FLASH) -->
+            <div class="flex flex-col gap-sm shrink-0 border border-neutral-200 dark:border-neutral-800 p-4 bg-surface-container-lowest mb-md rounded-2xl shadow-xs">
+                <div class="flex items-center justify-between border-b border-neutral-200/60 dark:border-neutral-800 pb-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="material-symbols-outlined text-primary text-base">auto_awesome</span>
+                        <span class="text-xs font-bold tracking-wide uppercase text-neutral-900 dark:text-neutral-100 font-sans">Добавить материал</span>
+                    </div>
+                    <span class="hidden text-[10px] font-mono font-medium px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20" id="subject-status-tip">ИИ-генератор</span>
+                </div>
+                
+                <!-- Информационный баннер блокировки нарезки для Фазы 1 -->
+                <div id="experiment-phase1-lock-banner" class="hidden border border-secondary/40 bg-secondary/5 p-4 rounded-xl text-center font-mono my-1">
+                    <div class="flex items-center justify-center gap-1.5 text-secondary font-bold text-xs uppercase mb-1">
+                        <span class="material-symbols-outlined text-sm">lock</span>
+                        <span>Нарезка материалов заблокирована</span>
+                    </div>
+                    <p class="text-[11px] text-neutral-600 dark:text-neutral-300 font-sans leading-relaxed">
+                        В рамках <strong>Фазы 1</strong> научного эксперимента нарезка материалов и создание карточек отключены. Сейчас проводится чистое тестирование готовых колод (лимит <strong>10 карт в день</strong>). Обучайтесь во вкладке <strong>Учёба</strong>.
+                    </p>
+                </div>
+
+                <div id="slicing-controls-container" class="flex flex-col gap-sm">
+                <!-- Выбор целевого предмета -->
+                <div class="flex flex-col gap-1 mt-1">
+                    <div class="flex justify-between items-center text-[10px] font-medium text-neutral-500 dark:text-neutral-400">
+                        <span>Предмет</span>
+                        <span id="subject-selected-hint" class="text-primary text-[9px] font-mono"></span>
+                    </div>
+                    <div class="flex flex-col gap-2">
+                        <select id="import-target-subject" onchange="onImportSubjectChange(event)" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-mono text-xs">
+                            <option value="" disabled selected>-- Выберите предмет --</option>
+                            <option value="__new__">+ Новый предмет...</option>
+                        </select>
+                        <input type="text" id="import-new-subject-input" placeholder="Название предмета, например «Химия» (можно пропустить — назову по файлу)" class="hidden w-full bg-surface-container border border-primary rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs" />
+                    </div>
+                </div>
+
+                <!-- Материал: файл (главный путь) или вставленный текст -->
+                <div class="flex flex-col gap-2 mt-1">
+                    <input type="file" id="import-file" accept=".pdf,.epub,.fb2,.docx,.odt,.html,.htm,.txt,.md,.pptx,.csv,.tsv,.apkg" multiple class="hidden" onchange="handleFileUpload(event)">
+                    <button type="button" onclick="document.getElementById('import-file').click()" class="import-drop">
+                        <span class="material-symbols-outlined">upload_file</span>
+                        <span class="import-drop-title">Выбрать файл</span>
+                        <span id="import-drop-hint" class="import-drop-hint">PDF, Word, EPUB, PowerPoint — карточки начнут создаваться сразу</span>
+                    </button>
+                    <div id="file-import-status" class="hidden text-[11px] text-center text-secondary font-bold py-1"></div>
+                    <textarea id="import-text" aria-label="Текст материала" placeholder="…или вставьте текст сюда" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-2xl p-3 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans text-xs leading-relaxed resize-y min-h-[72px] placeholder:text-neutral-400"></textarea>
+                    <button id="btn-import-instant" onclick="importTextKnowledge(importNightMode())" class="border border-primary bg-primary text-on-primary hover:opacity-90 py-3 font-bold transition-all text-sm font-sans rounded-xl shadow-xs flex items-center justify-center gap-1.5">
+                        <span class="material-symbols-outlined text-[16px]">auto_awesome</span>
+                        <span>Создать карточки</span>
+                    </button>
+                </div>
+
+                <!-- Тариф и расход ИИ в этом месяце (виден, только когда включены квоты) -->
+                <div id="plan-usage" class="hidden text-[10px] font-mono border border-neutral-200 dark:border-neutral-800 p-2.5 bg-surface-container rounded-xl mt-2 text-neutral-600 dark:text-neutral-300"></div>
+
+                <!-- Всё необязательное — свёрнуто: по умолчанию хватает «предмет → файл» -->
+                <details id="import-advanced" class="import-advanced">
+                    <summary>Дополнительно</summary>
+                    <div class="flex flex-col gap-sm pt-2">
+                        <input type="file" id="import-image" accept="image/*" multiple class="hidden" onchange="handleImageOcr(event)">
+                        <button type="button" onclick="document.getElementById('import-image').click()" class="flex items-center justify-center gap-1.5 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-primary hover:text-primary py-2 px-2 rounded-xl bg-surface-container-lowest transition-all text-[11px]">
+                            <span class="material-symbols-outlined text-[15px]">photo_camera</span>
+                            <span>Фото страниц — распознать текст</span>
+                        </button>
+
+                <!-- 3 смысловых пресета генерации FSRS -->
+                <div class="flex flex-col gap-1.5 pt-1">
+                    <span class="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider font-mono">Насколько подробно</span>
+                    
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <button type="button" onclick="setGranularityMode('atomic')" id="gran-atomic" class="border border-primary bg-primary text-on-primary py-2 px-1 text-[10px] font-bold transition-all flex flex-col items-center justify-center rounded-xl shadow-xs cursor-pointer">
+                            <span class="tracking-wide font-sans">Стандарт</span>
+                            <span class="text-[8px] opacity-80 font-normal">≈ 1 карточка на страницу</span>
+                        </button>
+                        <button type="button" onclick="setGranularityMode('detailed')" id="gran-detailed" class="border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary hover:text-primary py-2 px-1 text-[10px] font-bold transition-all flex flex-col items-center justify-center rounded-xl shadow-xs cursor-pointer">
+                            <span class="tracking-wide font-sans">Подробно</span>
+                            <span class="text-[8px] opacity-80 font-normal">на 40% больше</span>
+                        </button>
+                        <button type="button" onclick="setGranularityMode('blitz')" id="gran-blitz" class="border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary hover:text-primary py-2 px-1 text-[10px] font-bold transition-all flex flex-col items-center justify-center rounded-xl shadow-xs cursor-pointer">
+                            <span class="tracking-wide font-sans">Кратко</span>
+                            <span class="text-[8px] opacity-80 font-normal">только главное</span>
+                        </button>
+                    </div>
+
+                    <!-- Пояснение текущего пресета -->
+                    <div id="import-mode-explanation" class="text-[10px] text-neutral-500 dark:text-neutral-400 font-sans px-2.5 py-1.5 bg-surface-container rounded-xl">
+                        Стандарт: самое важное из материала, около 500 карточек на учебник; остальное попадает в «Конспект темы». Если в предмете уже есть материалы, повторов не будет: берётся только новое.
+                    </div>
+
+                    <div class="flex flex-col gap-1 mt-1">
+                        <label for="import-source-kind" class="text-[9px] text-neutral-400 uppercase font-mono">Что за материал:</label>
+                        <select id="import-source-kind" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-mono text-xs">
+                            <option value="">Определить автоматически</option>
+                            <option value="textbook">Учебник или глава учебника</option>
+                            <option value="article">Статья или доклад</option>
+                            <option value="notes">Конспект, шпаргалка, тезисы (каждая строка — факт)</option>
+                            <option value="guide">Пособие, подробный конспект лекций, краткий курс</option>
+                            <option value="lecture">Лекция (текст или слайды)</option>
+                            <option value="glossary">Словарь, глоссарий, справочник терминов</option>
+                            <option value="language">Иностранный язык / учебник языка / диалоги</option>
+                        </select>
+                    </div>
+
+                    <!-- Быстрые чипы фокусировки -->
+                    <div class="flex flex-col gap-1 mt-1">
+                        <span class="text-[9px] text-neutral-400 uppercase font-mono">Быстрый акцент:</span>
+                        <div class="flex flex-wrap gap-1" id="focus-chips-container">
+                            <button type="button" onclick="toggleFocusChip(this, 'Только ключевые термины и определения')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[13px]">label</span>
+                                <span>Термины</span>
+                            </button>
+                            <button type="button" onclick="toggleFocusChip(this, 'Правовые нормы, статьи и условия их применения')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[13px]">gavel</span>
+                                <span>Статьи и нормы</span>
+                            </button>
+                            <button type="button" onclick="toggleFocusChip(this, 'Формулы, теоремы и расчетные правила')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[13px]">functions</span>
+                                <span>Формулы</span>
+                            </button>
+                            <button type="button" onclick="toggleFocusChip(this, 'Добавьте конкретные практические примеры в пример применения')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[13px]">lightbulb</span>
+                                <span>Практика</span>
+                            </button>
+                            <button type="button" onclick="toggleFocusChip(this, 'Язык: слово, чтение (пиньинь/транскрипция), перевод и живой пример в контексте')" class="focus-chip px-2.5 py-1 text-[9px] font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-primary rounded-lg transition-all flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[13px]">translate</span>
+                                <span>Языки и лексика</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Уточнение темы или главы -->
+                    <div class="flex flex-col gap-1 mt-1">
+                        <label for="import-custom-instruction" class="text-[9px] text-neutral-400 uppercase font-mono">Уточнить тему или главу:</label>
+                        <input type="text" id="import-custom-instruction" placeholder="Например: только глава 2 или нормы об апелляции" class="w-full bg-surface-container-lowest border border-neutral-300 dark:border-neutral-700 rounded-lg p-2 text-xs text-neutral-900 dark:text-neutral-100 focus:border-primary focus:ring-0 font-sans" />
+                    </div>
+                </div>
+
+
+                        <label id="import-night-label" class="import-night">
+                            <input type="checkbox" id="import-night-mode" onchange="saveImportNightMode(this.checked)">
+                            <span>Обработать ночью, когда ИИ дешевле. Карточки будут готовы к утру.</span>
+                        </label>
+                <!-- Индикатор тарифа DeepSeek и окно Ночного Грайндера -->
+                <div id="tariff-banner" class="flex justify-between items-center text-[10px] font-mono border border-neutral-200 dark:border-neutral-800 p-2.5 bg-surface-container rounded-xl select-none">
+                    <span id="tariff-status-title" class="text-neutral-600 dark:text-neutral-300 font-sans">Модель: <span class="text-primary font-bold font-mono">DeepSeek V4.1 Flash</span></span>
+                    <span id="tariff-status-badge" class="text-secondary font-bold font-mono text-[9px]">[Скидка 50% ночью]</span>
+                </div>
+
+
+                        <button onclick="openManualCardModal()" class="w-full border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:text-primary hover:border-primary py-2 font-bold tracking-wide transition-colors text-xs font-mono shrink-0 rounded-xl shadow-xs flex items-center justify-center gap-1.5">
+                        <span class="material-symbols-outlined text-[15px]">edit_note</span>
+                        <span>Создать карточку вручную</span>
+                    </button>
+                    </div>
+                </details>
+
+                <div class="flex flex-col gap-2">
+                    <!-- Панель активной генерации с кнопкой ОТМЕНЫ -->
+                    <div id="generation-active-bar" class="hidden flex items-center justify-between p-2.5 bg-primary/10 border border-primary/30 rounded-xl text-xs font-mono animate-fade-in">
+                        <div class="flex items-center gap-2 text-primary">
+                            <span class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
+                            <span id="generation-active-status" class="font-bold text-[11px]">ИИ создает карточки...</span>
+                        </div>
+                        <button type="button" onclick="cancelActiveGeneration()" class="px-2.5 py-1 bg-error-container/30 hover:bg-error-container text-secondary border border-secondary/50 rounded-lg text-[10px] font-bold uppercase transition-all active:scale-95">
+                            Отменить
+                        </button>
+                    </div>
+
+                    <!-- Блок очереди ночной обработки с деталями и отменой -->
+                    <div id="night-queue-indicator" class="hidden flex flex-col gap-1 text-[10px] font-mono text-secondary border border-dashed border-secondary/40 p-2 bg-surface-container rounded-xl">
+                        <div class="flex justify-between items-center">
+                            <span>Очередь ночной обработки: <span id="night-queue-count" class="font-bold">0</span></span>
+                            <button onclick="checkNightQueueStatus()" class="hover:underline text-[9px] text-outline">Обновить</button>
+                        </div>
+                        <div id="night-queue-list" class="flex flex-col gap-1 mt-1 divide-y divide-secondary/20"></div>
+                    </div>
+
+                </div>
+                </div>
+            </div>
+
+                <div id="ready-decks-block" class="hidden flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
+                    <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Готовые колоды</span>
+                    <p class="text-[10px] leading-relaxed text-neutral-500">Темы с уроками, карточки и билеты к экзамену, собранные вручную. Загружаются без ИИ и бесплатно. Можно загрузить и свою колоду.</p>
+                    <div id="ready-decks-list" class="flex flex-col gap-3"></div>
+                    <div id="deck-upload-box" class="flex flex-col gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"></div>
+                </div>
+
+
+            <!-- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, сразу, без очереди до часов скидки -->
+            <div id="ai-key-card" class="cfg-card shrink-0 hidden">
+                <details>
+                    <summary class="cfg-card-head cursor-pointer"><span class="cfg-card-title">Свой ключ ИИ</span><span class="cfg-hint">необязательно</span></summary>
+                    <p class="cfg-hint">Ключ DeepSeek (или другого API, совместимого с OpenAI): материалы режутся сразу и за ваш счёт — учебник в 450 страниц ≈ 22¢. Ключ хранится зашифрованным и обратно не показывается.</p>
+                    <p id="ai-key-status" class="cfg-hint"></p>
+                    <div class="flex flex-col gap-1.5 mt-1">
+                        <input type="password" id="ai-key-input" autocomplete="off" spellcheck="false" placeholder="Ключ API, например sk-…" aria-label="Ключ API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="url" id="ai-key-base-url" autocomplete="off" placeholder="Адрес API (пусто — DeepSeek)" aria-label="Адрес API" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <input type="text" id="ai-key-model" autocomplete="off" placeholder="Модель (пусто — deepseek-flash)" aria-label="Модель" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100 font-mono" />
+                        <div class="flex gap-2">
+                            <button type="button" id="btn-ai-key-save" onclick="saveAiKey()" class="flex-1 border border-primary text-primary hover:bg-primary/10 py-2 rounded-xl text-xs font-bold">Проверить и сохранить</button>
+                            <button type="button" id="btn-ai-key-delete" onclick="deleteAiKey()" class="hidden border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 py-2 px-3 rounded-xl text-xs">Удалить</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+        </div>

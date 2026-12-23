@@ -48,7 +48,7 @@
             border-radius: 9999px;
         }
     </style>
-    <link rel="stylesheet" href="/css/main.css?v=54">
+    <link rel="stylesheet" href="/css/main.css?v=55">
     <link rel="stylesheet" href="/css/pretest.css?v=1">
 </head>
 <body class="bg-background text-on-background h-screen flex flex-col overflow-hidden">
@@ -110,9 +110,13 @@
                         <span class="material-symbols-outlined">arrow_forward</span>
                     </button>
 
+                    <button id="btn-starter-alt" type="button" onclick="openMaterialUpload()" class="starter-alt hidden">Загрузить свой материал</button>
+
+                    <p id="starter-streak" class="starter-streak hidden"></p>
+
                     <button id="starter-exam" type="button" onclick="openExamModal()" class="starter-exam">
                         <span class="material-symbols-outlined">assignment</span>
-                        <span id="starter-exam-text" class="starter-exam-text">Готовитесь к экзамену или зачёту? Загрузите вопросы</span>
+                        <span id="starter-exam-text" class="starter-exam-text">Есть список вопросов к экзамену?</span>
                         <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
                     </button>
 
@@ -654,6 +658,11 @@
 
                 <div id="config-presets-notice" class="hidden cfg-hint">Темп настраивается для каждого предмета: выберите предмет в списке сверху.</div>
 
+                <button onclick="openMaterialUpload()" class="cfg-row">
+                    <span class="material-symbols-outlined">upload_file</span>
+                    <span class="flex-1 text-left">Добавить материал</span>
+                    <span class="material-symbols-outlined cfg-row-arrow">chevron_right</span>
+                </button>
                 <button onclick="openSubjectsManagerModal()" class="cfg-row">
                     <span class="material-symbols-outlined">folder_managed</span>
                     <span class="flex-1 text-left">Мои предметы</span>
@@ -694,7 +703,43 @@
                 </div>
             </div>
 
-            <div class="w-full h-px bg-outline-variant my-xs opacity-40 shrink-0"></div>
+            <!-- Напоминания в Telegram: не больше одного в день (app/services/notifications.py) -->
+            <div id="notify-card" class="cfg-card shrink-0">
+                <div class="cfg-card-head"><span class="cfg-card-title">Напоминания</span></div>
+                <div class="grid grid-cols-3 gap-2">
+                    <button type="button" id="btn-notify-daily" onclick="setNotifyMode('daily')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Раз в день</span><span class="cfg-option-sub">если не занимались</span></button>
+                    <button type="button" id="btn-notify-rare" onclick="setNotifyMode('rare')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Реже</span><span class="cfg-option-sub">раз в 3 дня</span></button>
+                    <button type="button" id="btn-notify-off" onclick="setNotifyMode('off')" class="cfg-option cfg-assoc"><span class="cfg-option-main">Никогда</span><span class="cfg-option-sub">не писать</span></button>
+                </div>
+                <label id="notify-hour-row" class="notify-hour">
+                    <span>Во сколько</span>
+                    <select id="notify-hour" onchange="setNotifyHour(this.value)" class="bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100"></select>
+                </label>
+            </div>
+
+                <div class="flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
+                    <label for="open-mode-select" class="flex flex-col gap-1 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                        Письменные вопросы на тренировке
+                        <select id="open-mode-select" onchange="saveOpenMode(this.value)" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100">
+                            <option value="auto">Изредка: система сама подбирает изученные карточки</option>
+                            <option value="exam">Подготовка к экзамену: чаще</option>
+                            <option value="off">Не предлагать</option>
+                        </select>
+                    </label>
+                    <p class="text-[10px] leading-relaxed text-neutral-500">Вопрос создаётся из ваших же карточек, писать ничего заранее не нужно. Письменный формат получают только хорошо знакомые карточки: новые остаются обычными.</p>
+                    <button type="button" onclick="openOpenQuestionsModal()" class="w-full flex items-center justify-center gap-2 border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 text-[11px] font-mono font-bold uppercase tracking-wide text-primary hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors">
+                        <span class="material-symbols-outlined text-[16px]">edit_note</span>
+                        <span>Добавить свои вопросы к экзамену</span>
+                    </button>
+                </div>
+
+        </div>
+                <!-- Экран загрузки: свой материал, готовые колоды, свой ключ ИИ. Открывается openMaterialUpload(), в нижнем меню его нет -->
+        <div id="screen-upload" class="app-screen hidden flex-1 flex flex-col w-full min-h-0 justify-start gap-md pt-md overflow-y-auto">
+            <button type="button" onclick="switchTab('train')" class="upload-back shrink-0">
+                <span class="material-symbols-outlined">arrow_back</span>
+                <span>Назад</span>
+            </button>
 
             <!-- СЕКЦИЯ 2: СОЗДАНИЕ КАРТОЧЕК С ПОМОЩЬЮ ИИ (DEEPSEEK V4.1 FLASH) -->
             <div class="flex flex-col gap-sm shrink-0 border border-neutral-200 dark:border-neutral-800 p-4 bg-surface-container-lowest mb-md rounded-2xl shadow-xs">
@@ -878,6 +923,14 @@
                 </div>
             </div>
 
+                <div id="ready-decks-block" class="hidden flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
+                    <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Готовые колоды</span>
+                    <p class="text-[10px] leading-relaxed text-neutral-500">Темы с уроками, карточки и билеты к экзамену, собранные вручную. Загружаются без ИИ и бесплатно. Можно загрузить и свою колоду.</p>
+                    <div id="ready-decks-list" class="flex flex-col gap-3"></div>
+                    <div id="deck-upload-box" class="flex flex-col gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"></div>
+                </div>
+
+
             <!-- Свой ключ ИИ (BYOK): нарезка за счёт пользователя, сразу, без очереди до часов скидки -->
             <div id="ai-key-card" class="cfg-card shrink-0 hidden">
                 <details>
@@ -895,32 +948,7 @@
                     </div>
                 </details>
             </div>
-
-                <div class="flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
-                    <label for="open-mode-select" class="flex flex-col gap-1 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-                        Письменные вопросы на тренировке
-                        <select id="open-mode-select" onchange="saveOpenMode(this.value)" class="w-full bg-surface-container border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 px-2.5 text-xs text-neutral-900 dark:text-neutral-100">
-                            <option value="auto">Изредка: система сама подбирает изученные карточки</option>
-                            <option value="exam">Подготовка к экзамену: чаще</option>
-                            <option value="off">Не предлагать</option>
-                        </select>
-                    </label>
-                    <p class="text-[10px] leading-relaxed text-neutral-500">Вопрос создаётся из ваших же карточек, писать ничего заранее не нужно. Письменный формат получают только хорошо знакомые карточки: новые остаются обычными.</p>
-                    <button type="button" onclick="openOpenQuestionsModal()" class="w-full flex items-center justify-center gap-2 border border-neutral-300 dark:border-neutral-700 rounded-xl py-2 text-[11px] font-mono font-bold uppercase tracking-wide text-primary hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors">
-                        <span class="material-symbols-outlined text-[16px]">edit_note</span>
-                        <span>Добавить свои вопросы к экзамену</span>
-                    </button>
-                </div>
-
-                <div id="ready-decks-block" class="hidden flex flex-col gap-2 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 mb-md bg-surface-container-lowest shadow-xs shrink-0">
-                    <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Готовые колоды</span>
-                    <p class="text-[10px] leading-relaxed text-neutral-500">Темы с уроками, карточки и билеты к экзамену, собранные вручную. Загружаются без ИИ и бесплатно. Можно загрузить и свою колоду.</p>
-                    <div id="ready-decks-list" class="flex flex-col gap-3"></div>
-                    <div id="deck-upload-box" class="flex flex-col gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"></div>
-                </div>
-
         </div>
-
     </main>
 
         <!-- Нижняя навигация -->
@@ -2027,7 +2055,26 @@
         </div>
     </div>
 
+        <!-- Проба для новичка: три вопроса готовой колоды без загрузки и записи прогресса (15_welcome.js) -->
+    <div id="demo-modal" role="dialog" aria-modal="true" aria-label="Проба: три вопроса" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden">
+        <div class="demo-shell">
+            <div class="demo-head">
+                <span id="demo-progress" class="demo-progress"></span>
+                <button type="button" onclick="closeDemo()" aria-label="Закрыть" class="card-view-close"><span class="material-symbols-outlined">close</span></button>
+            </div>
+            <div class="demo-body">
+                <div class="lesson-row">
+                    <div class="lesson-cat-wrap shrink-0"><pre id="demo-cat" class="lesson-cat font-mono text-primary" aria-hidden="true"></pre></div>
+                    <div class="lesson-bubble relative flex-1 min-w-0 rounded-2xl px-4 py-3 bg-neutral-100 dark:bg-neutral-800/80"><p id="demo-say" class="text-sm leading-relaxed" aria-live="polite"></p></div>
+                </div>
+                <p id="demo-question" class="demo-question"></p>
+                <div id="demo-options" class="lesson-options"></div>
+            </div>
+            <div id="demo-actions" class="demo-actions"></div>
+        </div>
+    </div>
 
-    <script src="/js/app.js?v=151"></script>
+
+    <script src="/js/app.js?v=152"></script>
 </body>
 </html>

@@ -300,7 +300,7 @@ window.submitSubjectRename = async function() {
                 await loadSubjectsManagerList();
             }
             
-            if (currentTab === 'config') await loadConfigTab();
+            if (currentTab === 'config' || currentTab === 'upload') await loadConfigTab();
             if (currentTab === 'data') await loadArchiveData();
             if (currentTab === 'stats') await loadStatsTab();
             await fetchActiveSession();
@@ -355,7 +355,7 @@ window.deleteSubjectByName = async function(subjectSlug) {
                 await loadSubjectsManagerList();
             }
             
-            if (currentTab === 'config') await loadConfigTab();
+            if (currentTab === 'config' || currentTab === 'upload') await loadConfigTab();
             if (currentTab === 'data') await loadArchiveData();
             if (currentTab === 'stats') await loadStatsTab();
             await fetchActiveSession();
