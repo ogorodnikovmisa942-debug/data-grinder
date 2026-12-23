@@ -4,7 +4,7 @@
 Вызвавший играет первым. Соперник по ссылке играет против его записи: клиент показывает, на какой секунде тот ответил,
 и его дразнилку. Верный ответ клиент узнаёт только после своего; время считает сервер.
 Очки: 100 за верный ответ и до 10 за скорость — больше верных ответов всегда побеждает, скорость решает только при равенстве.
-Дразнилки — только заготовленные «эмодзи + фраза» (data/duel_taunts.json); получатель может их выключить.
+Дразнилки — только заготовленные «эмоция кота + фраза» (data/duel_taunts.json); получатель может их выключить.
 Повторения и готовность к экзамену дуэль не меняет.
 """
 import html
@@ -37,6 +37,15 @@ NOTICE_DELAY = timedelta(seconds=45)   # успеть выбрать проща�
 DUEL_PAYLOAD_PREFIX = "d_"
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{4,16}$")
 TAUNTS_FILE = Path(__file__).resolve().parents[2] / "data" / "duel_taunts.json"
+# Кот с эмоцией для сообщений в Telegram: уши и мордочка, как первый кадр LESSON_CAT в 09_lesson.js
+CAT_FACES = {
+    "tongue": (r"  /\_/\  ", " ( ^p^ ) "), "smug": (r"  /\_/\  ", " ( <.< ) "), "cool": (r"  /\_/\  ", " ( #_# ) "),
+    "angry": (r"  /\_/\ #", " ( >.< ) "), "king": (r"  /\M/\  ", " ( ^w^ ) "), "wink": (r"  /\_/\  ", " ( ^.~ ) "),
+    "happy": (r"  /\_/\  ", " ( ^w^ ) "), "proud": (r"* /\_/\ *", " ( *.* ) "), "cheer": (r"* /\_/\ *", " ( ^o^ ) "),
+    "sad": (r"  /\_/\  ", " ( T.T )'"), "sleepy": (r"  /\_/\ z", " ( u.u ) "), "think": (r"  /\_/\ ?", " ( -.- ) "),
+    "confused": (r"  /\_/\ ?", " ( o.O ) "), "surprised": (r"  /\_/\ !", " ( O.O ) "),
+}
+CAT_PAWS = ' (") (") '
 MOMENTS = ("call", "right", "wrong", "fast", "ahead", "behind", "win", "lose", "draw")
 
 
@@ -58,7 +67,7 @@ def invite_link(code: str) -> str:
 def load_taunts() -> dict[str, list[dict]]:
     try:
         raw = json.loads(TAUNTS_FILE.read_text(encoding="utf-8"))
-        return {m: [{"emoji": e, "text": t} for e, t in raw.get(m) or []] for m in MOMENTS}
+        return {m: [{"cat": c, "text": t} for c, t in raw.get(m) or []] for m in MOMENTS}
     except (OSError, ValueError, TypeError, AttributeError) as e:
         print(f"[Duels] Не прочитан {TAUNTS_FILE.name}: {e}")     # дуэль без дразнилок лучше, чем никакой
         return {m: [] for m in MOMENTS}
@@ -382,7 +391,10 @@ async def duel_list(db, user_id: str) -> dict:
 
 def _taunt_line(run: DuelRun, muted: bool) -> str:
     t = None if muted else (run.taunts or {}).get("final")
-    return f"\n\n{html.escape(t['emoji'])} «{html.escape(t['text'])}»" if t else ""
+    if not t:
+        return ""
+    cat = "\n".join((*CAT_FACES.get(t.get("cat"), CAT_FACES["happy"]), CAT_PAWS))
+    return f"\n\n<pre>{html.escape(cat, quote=False)}</pre>\n«{html.escape(t['text'])}»"
 
 
 def result_text(duel: Duel, user_id: str, muted: bool) -> str:

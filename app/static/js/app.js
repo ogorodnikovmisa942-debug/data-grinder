@@ -10902,7 +10902,13 @@ const LESSON_CAT = {
     proud:     { frames: [['* /\\_/\\ *', ' ( *.* ) ', ' (") (") '], [' */\\_/\\* ', ' ( *.* ) ', ' (") (") ']] },
     // Только клиент: радость за правильный ответ и сочувствие при ошибке
     cheer:     { frames: [['* /\\_/\\ *', ' ( ^o^ ) ', ' (") (") ']], blink: ['* /\\_/\\ *', ' ( ^-^ ) ', ' (") (") '] },
-    sad:       { frames: [['  /\\_/\\  ', ' ( T.T )\'', ' (") (") ']] }
+    sad:       { frames: [['  /\\_/\\  ', ' ( T.T )\'', ' (") (") ']] },
+    // Дразнилки дуэлей; те же мордочки для сообщений в Telegram — CAT_FACES в app/services/duels.py
+    tongue:    { frames: [['  /\\_/\\  ', ' ( ^p^ ) ', ' (") (") '], ['  /\\_/\\  ', ' ( >p< ) ', ' (") (") ']] },
+    smug:      { frames: [['  /\\_/\\  ', ' ( <.< ) ', ' (") (") '], ['  /\\_/\\  ', ' ( >.> ) ', ' (") (") ']] },
+    cool:      { frames: [['  /\\_/\\  ', ' ( #_# ) ', ' (") (") ']] },
+    angry:     { frames: [['  /\\_/\\ #', ' ( >.< ) ', ' (") (") '], ['# /\\_/\\  ', ' ( >o< ) ', ' (") (") ']] },
+    king:      { frames: [['  /\\M/\\  ', ' ( ^w^ ) ', ' (") (") ']], blink: ['  /\\M/\\  ', ' ( -w- ) ', ' (") (") '] }
 };
 const LESSON_TIER_NAMES = ['Основы', 'Тема', 'Подтема', 'Кейс на различение'];
 const LESSON_TYPE_MS = 18;
@@ -15352,6 +15358,8 @@ async function duelDo(fn) {
 }
 
 function duelRender(title, body, actions = []) {
+    // Живые коты тела уже запущены вызывающим: гасим только прежние, что ещё на экране
+    duelStopCats(duelEl('duel-modal'));
     duelEl('duel-title').textContent = title;
     duelEl('duel-body').replaceChildren(...body.filter(Boolean));
     duelEl('duel-body').scrollTop = 0;
@@ -15360,12 +15368,21 @@ function duelRender(title, body, actions = []) {
 }
 
 const duelButton = (text, onclick, primary = true) => oqEl('button', { type: 'button', class: primary ? 'starter-go' : 'starter-alt', text, onclick });
-const duelTauntBubble = (name, t, mine = false) => oqEl('div', { class: `duel-taunt${mine ? ' duel-taunt-mine' : ''}`, 'aria-live': 'polite' }, [
-    oqEl('span', { class: 'duel-taunt-emoji', text: t.emoji }), oqEl('span', { text: `${name}: «${t.text}»` })]);
+// Кот с эмоцией; animate — живой, иначе первый кадр. Таймеры гасит duelStopCats
+const DUEL_CAT_CLASS = 'lesson-cat duel-cat font-mono';
+function duelCat(emotion, animate) {
+    const el = oqEl('pre', { class: DUEL_CAT_CLASS, 'aria-hidden': true, text: (LESSON_CAT[emotion] || LESSON_CAT.happy).frames[0].join('\n') });
+    if (animate) startMascot(el, emotion, { baseClass: DUEL_CAT_CLASS, reaction: 'bounce' });
+    return el;
+}
+const duelStopCats = root => root.querySelectorAll('.lesson-cat').forEach(stopMascot);
+const duelTauntBubble = (name, t) => oqEl('div', { class: 'duel-taunt', 'aria-live': 'polite' }, [
+    duelCat(t.cat, true), oqEl('span', { text: `${name}: «${t.text}»` })]);
 
 window.closeDuel = function() {
     duelStopTimers();
     duelUi.state = null;
+    duelStopCats(duelEl('duel-modal'));
     duelEl('duel-modal').classList.add('hidden');
     if (typeof refreshPathRunButton === 'function') refreshPathRunButton();
 };
@@ -15550,18 +15567,20 @@ const duelAnswer = choice => duelDo(async () => {
         duelButton(r.finished ? 'Итог' : 'Дальше', () => (r.finished ? openDuel(state.id) : duelDo(duelNext)))].filter(Boolean));
 });
 
-// --- Дразнилки: только заготовленные «эмодзи + фраза» под момент ---
+// --- Дразнилки: только заготовленные «эмоция кота + фраза» под момент ---
 function duelTauntTray(slot, moments) {
     const { state } = duelUi;
     const items = moments.flatMap(m => (state.taunts[m] || []).map((t, number) => ({ ...t, m, number })));
     if (!items.length) return null;
     const row = oqEl('div', { class: 'duel-tray-row' });
     items.forEach(t => {
-        const chip = oqEl('button', { type: 'button', class: 'duel-chip', 'aria-pressed': 'false', text: `${t.emoji} ${t.text}` });
+        const chip = oqEl('button', { type: 'button', class: 'duel-chip', 'aria-pressed': 'false' }, [duelCat(t.cat), oqEl('span', { text: t.text })]);
         chip.addEventListener('click', async () => {
             try {
                 await duelPost(`/api/duels/${state.id}/taunt`, { slot, moment: t.m, number: t.number });
                 row.querySelectorAll('.duel-chip').forEach(c => { c.classList.toggle('on', c === chip); c.setAttribute('aria-pressed', String(c === chip)); });
+                duelStopCats(row);
+                if (chip.isConnected) startMascot(chip.querySelector('.duel-cat'), t.cat, { baseClass: DUEL_CAT_CLASS, reaction: 'bounce' });
                 triggerHaptic('light');
             } catch (e) { showToast('Не отправилось. Проверьте связь.', 'error'); }
         });
@@ -15606,7 +15625,7 @@ function duelFinish() {
 function duelReplay(s) {
     const lines = Object.entries(s.opponent.taunts).filter(([k]) => k !== 'final').sort((a, b) => a[0] - b[0]);
     if (!lines.length) return null;
-    return oqEl('div', { class: 'duel-replay' }, lines.map(([k, t]) => oqEl('p', { text: `Вопрос ${Number(k) + 1}: ${t.emoji} «${t.text}»` })));
+    return oqEl('div', { class: 'duel-replay' }, lines.map(([k, t]) => oqEl('p', {}, [duelCat(t.cat), oqEl('span', { text: `Вопрос ${Number(k) + 1}: «${t.text}»` })])));
 }
 
 // Пришёл по вызову и предметов ещё нет: тот же финал, что у пробы (дата экзамена и загрузка колоды)

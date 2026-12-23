@@ -1,6 +1,8 @@
 """Дуэли: одинаковые вопросы, запись соперника без подсказок, очки, дразнилки и их выключатель, реванш, сообщения."""
 import asyncio
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -189,6 +191,7 @@ def test_one_result_message_with_the_taunt_inside():
     sent = notices(DAY + timedelta(minutes=2))
     assert len(sent) == 1 and sent[0][0] == A
     assert "Аня побеждает вас 6:4" in sent[0][1] and duels.load_taunts()["win"][0]["text"] in sent[0][1]
+    assert "/\\M/\\" in sent[0][1] and "<pre>" in sent[0][1]                    # кот в короне
     assert notices(DAY + timedelta(minutes=3)) == []
 
 
@@ -221,7 +224,15 @@ def test_taunts_file_is_complete():
     taunts = duels.load_taunts()
     for m in duels.MOMENTS:
         assert taunts[m], f"нет дразнилок для {m}"
-        assert all(t["emoji"] and 0 < len(t["text"]) <= 40 for t in taunts[m])
+        assert all(t["cat"] in duels.CAT_FACES and 0 < len(t["text"]) <= 40 for t in taunts[m])
+
+
+def test_telegram_cats_match_the_app():
+    js = (Path(__file__).resolve().parents[1] / "app/static/js/modules/09_lesson.js").read_text(encoding="utf-8")
+    for name, lines in duels.CAT_FACES.items():
+        block = re.search(rf"^    {name}:\s.*$", js, re.M).group(0)
+        first = "', '".join(x.replace("\\", "\\\\").replace("'", "\\'") for x in lines)
+        assert all(len(x) == 9 for x in lines) and f"frames: [['{first}'," in block, name
 
 
 def test_payload():
