@@ -645,7 +645,7 @@ class DuelRun(Base):
     user_id = Column(String, nullable=False, index=True)
     display_name = Column(String, nullable=False)
     answers = Column(JSON, nullable=False, default=list)    # [{"choice": 0..3 | None, "ms", "correct", "points"}]
-    taunts = Column(JSON, nullable=False, default=dict)     # {"номер вопроса" | "final": {"emoji", "text"}}
+    taunts = Column(JSON, nullable=False, default=dict)     # {"номер вопроса" | "final": {"cat", "text"}}
     question_started_at = Column(DateTime, nullable=True)   # время считает сервер
     finished_at = Column(DateTime, nullable=True)
 
