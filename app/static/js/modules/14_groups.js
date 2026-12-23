@@ -85,7 +85,7 @@ async function shareGroupInvite(group) {
     const text = group.invite_text || `Группа «${group.title}»`;
     const tg = window.Telegram && window.Telegram.WebApp;
     if (link && tg && typeof tg.openTelegramLink === 'function') {
-        tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Присоединяйтесь к группе «${group.title}»`)}`);
+        tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(group.share_text || `Присоединяйтесь к группе «${group.title}»`)}`);
         return;
     }
     try {

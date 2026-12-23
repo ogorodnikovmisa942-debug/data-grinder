@@ -187,6 +187,7 @@ class UserSetting(Base):
     timezone = Column(String(64), nullable=True)  # IANA, например Europe/Moscow: границы суток и уведомления
     notify_mode = Column(String(8), nullable=True)   # напоминания: daily | rare | off (пусто = daily), см. app/services/notifications.py
     notify_hour = Column(Integer, nullable=True)     # час по местному времени (пусто = когда человек обычно занимается)
+    duel_taunts_off = Column(Boolean, nullable=True)  # не показывать дразнилки соперников в дуэлях
     plan = Column(String(12), nullable=True)      # free | paid (пусто = free); пока нет оплаты, выставляет администратор
     plan_until = Column(DateTime, nullable=True)  # платный тариф действует до этого момента (пусто = без срока)
     # Свой ключ ИИ (OpenAI-совместимый API): нарезка за счёт пользователя. Ключ хранится зашифрованным (app/services/user_ai_key.py)
@@ -611,3 +612,41 @@ class StudyGroupMember(Base):
     left_at = Column(DateTime, nullable=True)
 
     group = relationship("StudyGroup", back_populates="members")
+
+
+class Duel(Base):
+    """Дуэль: одни и те же вопросы двоим. Вызвавший играет первым, соперник — против его записи (app/services/duels.py)."""
+    __tablename__ = "duels"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(16), unique=True, nullable=False, index=True)   # код для ссылки-приглашения
+    deck_id = Column(String(64), nullable=False)
+    title = Column(String, nullable=False)
+    questions = Column(JSON, nullable=False)                             # [{"q", "options", "answer", "why"}] — снимок колоды
+    creator_id = Column(String, nullable=False, index=True)
+    opponent_id = Column(String, nullable=True, index=True)              # пусто — ссылку ещё никто не открыл
+    rematch_of = Column(Integer, nullable=True, unique=True)             # реванш какой дуэли (один на дуэль)
+    call_notified_at = Column(DateTime, nullable=True)                   # соперник узнал о реванше
+    result_notified_at = Column(DateTime, nullable=True)                 # вызвавший узнал итог
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    runs = relationship("DuelRun", back_populates="duel", cascade="all, delete-orphan")
+
+
+class DuelRun(Base):
+    """Прохождение дуэли одним игроком — оно же «запись» для второго."""
+    __tablename__ = "duel_runs"
+    __table_args__ = (
+        UniqueConstraint("duel_id", "user_id", name="uq_duel_runs_duel_user"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    duel_id = Column(Integer, ForeignKey("duels.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    display_name = Column(String, nullable=False)
+    answers = Column(JSON, nullable=False, default=list)    # [{"choice": 0..3 | None, "ms", "correct", "points"}]
+    taunts = Column(JSON, nullable=False, default=dict)     # {"номер вопроса" | "final": {"emoji", "text"}}
+    question_started_at = Column(DateTime, nullable=True)   # время считает сервер
+    finished_at = Column(DateTime, nullable=True)
+
+    duel = relationship("Duel", back_populates="runs")

@@ -1155,6 +1155,9 @@ window.checkDeepLinkOrHash = async function() {
     // Приглашение в учебную группу: start_param вида g_<код> (один раз за запуск)
     if (typeof window.joinGroupFromStartParam === 'function') await window.joinGroupFromStartParam();
 
+    // Вызов на дуэль: #duel_<код> из бота или start_param d_<код>
+    if (typeof window.openDuelFromLink === 'function' && await window.openDuelFromLink(hash)) return;
+
     // Кнопка «Реже или выключить» под напоминанием
     if (/^#notify\b/i.test(hash)) {
         switchTab('config');

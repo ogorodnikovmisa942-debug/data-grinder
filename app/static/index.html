@@ -48,7 +48,7 @@
             border-radius: 9999px;
         }
     </style>
-    <link rel="stylesheet" href="/css/main.css?v=55">
+    <link rel="stylesheet" href="/css/main.css?v=56">
     <link rel="stylesheet" href="/css/pretest.css?v=1">
 </head>
 <body class="bg-background text-on-background h-screen flex flex-col overflow-hidden">
@@ -129,6 +129,12 @@
                     <button id="starter-group" type="button" class="starter-exam hidden" onclick="openGroupModal()">
                         <span class="material-symbols-outlined">groups</span>
                         <span id="starter-group-text" class="starter-exam-text"></span>
+                        <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
+                    </button>
+
+                    <button id="starter-duel" type="button" class="starter-exam hidden" onclick="openDuels()">
+                        <span class="material-symbols-outlined">swords</span>
+                        <span id="starter-duel-text" class="starter-exam-text">Вызвать друга на дуэль</span>
                         <span class="material-symbols-outlined starter-exam-arrow">chevron_right</span>
                     </button>
 
@@ -2074,7 +2080,19 @@
         </div>
     </div>
 
+        <!-- Дуэль против записи соперника (16_duels.js) -->
+    <div id="duel-modal" role="dialog" aria-modal="true" aria-label="Дуэль" class="hidden fixed inset-0 bg-[#fbfbfb] dark:bg-[#0e0e0e] text-neutral-900 dark:text-neutral-100 flex flex-col font-sans select-none overflow-hidden">
+        <div class="demo-shell">
+            <div class="demo-head">
+                <span id="duel-title" class="demo-progress">Дуэль</span>
+                <button type="button" onclick="closeDuel()" aria-label="Закрыть" class="card-view-close"><span class="material-symbols-outlined">close</span></button>
+            </div>
+            <div id="duel-body" class="demo-body"></div>
+            <div id="duel-actions" class="duel-actions"></div>
+        </div>
+    </div>
 
-    <script src="/js/app.js?v=152"></script>
+
+    <script src="/js/app.js?v=153"></script>
 </body>
 </html>

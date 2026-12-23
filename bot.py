@@ -21,6 +21,7 @@ from app.database.models import UserSession, UserSetting, InviteCode, utc_now
 from app.services.card_db_sync import save_cards_to_database, append_or_sync_cards_to_database
 from app.services.generation_worker import generation_worker_loop
 from app.core.config import settings
+from app.services.duels import parse_duel_payload
 from app.services.study_groups import GroupError, join_group, parse_group_payload
 
 # Модуль админ-панели и клавиатур
@@ -175,7 +176,14 @@ async def cmd_start(message: types.Message):
         [InlineKeyboardButton(text="[ОТКРЫТЬ КАРТОЧКИ]", web_app=WebAppInfo(url=WEBAPP_URL))]
     ])
     
-    if group_info:
+    duel_code = parse_duel_payload(payload)
+    if duel_code:
+        # Вход в дуэль — уже в приложении: место занимает тот, кто действительно открыл её
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Принять вызов", web_app=WebAppInfo(url=f"{WEBAPP_URL}#duel_{duel_code}"))]
+        ])
+        welcome_text = "Вас вызвали на дуэль: 7 вопросов, 20 секунд на каждый. Соперник уже сыграл — побейте его."
+    elif group_info:
         if group_info.get("error"):
             welcome_text = html.escape(group_info["error"])
         else:

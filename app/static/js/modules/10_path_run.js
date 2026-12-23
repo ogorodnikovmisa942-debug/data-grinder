@@ -622,6 +622,7 @@ function renderStarter({ say, emo, step, goLabel, goEnabled = true, welcome = fa
     const altBtn = document.getElementById('btn-starter-alt');
     if (altBtn) altBtn.classList.toggle('hidden', !alt);
     if (welcome) renderStarterStreak(0);
+    if (typeof refreshStarterDuel === 'function') refreshStarterDuel(welcome);
     const cat = document.getElementById('starter-cat');
     if (cat) cat.classList.remove('intro-cat');
     const card = document.getElementById('starter-step');

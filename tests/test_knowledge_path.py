@@ -367,7 +367,7 @@ def test_practice_only_from_learned_cards():
                     if it.item_type == "open_recall":
                         assert it.options == []  # письменный вопрос: ответ вводится вручную
                     else:
-                        assert set(it.options) == {"Ответ.", "Неверно 1.", "Неверно 2.", "Неверно 3."}
+                        assert set(it.options) == {"Ответ", "Неверно 1", "Неверно 2", "Неверно 3"}   # точка в конце не выдаёт ответ
                 assert all(it.item_type != "relation" for it in stored)
         finally:
             async with AsyncSessionLocal() as db:
